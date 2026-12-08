@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="si">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pair Your Bot</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+  <nav><a class="logo" href="index.html"><i>🤖</i> Multi Bot</a><div class="nl"><a href="index.html#dash">Dashboard</a></div></nav>
+
+  <section class="hero" style="padding-top:30px">
+    <h1><span>Pair</span> Your Bot</h1>
+    <p>ඔයාගේ WhatsApp number එක දාලා pairing code එක ගන්න.</p>
+  </section>
+
+  <div class="card narrow" id="s1">
+    <label style="margin-top:0">WhatsApp Number (country code එකත් සමඟ, + නැතුව)</label>
+    <input id="num" inputmode="numeric" placeholder="94771234567">
+    <button class="btn" id="go" style="width:100%;margin-top:18px" onclick="pair()">Get Pairing Code</button>
+    <div class="msg" id="msg"></div>
+  </div>
+
+  <div class="card narrow hide" id="s2">
+    <h3>1️⃣ Pairing Code</h3>
+    <div class="code" id="code"></div>
+    <button class="btn o sm" onclick="cp('code')">Copy Code</button>
+    <ol class="steps">
+      <li>WhatsApp → <b>Linked Devices</b></li>
+      <li><b>Link with phone number instead</b></li>
+      <li>උඩ code එක enter කරන්න</li>
+    </ol>
+    <h3 style="margin-top:22px">2️⃣ Dashboard Password</h3>
+    <div class="code" style="font-size:1.5rem;letter-spacing:3px" id="pw"></div>
+    <button class="btn o sm" onclick="cp('pw')">Copy Password</button>
+    <p style="color:var(--mu);font-size:.85rem;margin-top:10px">Connect වුණාම මේ number එකයි password එකයි WhatsApp එකටත් එනවා. Dashboard login එකට ඕන වෙනවා.</p>
+    <div class="msg ok" id="wait" style="display:block">⏳ Connect වෙනතුරු බලා ඉන්නවා...</div>
+  </div>
+
+  <div class="card narrow hide" id="s3" style="text-align:center">
+    <div style="font-size:3rem">✅</div>
+    <h3>Bot Connected!</h3>
+    <p style="color:var(--mu);margin:8px 0 18px">දැන් Dashboard එකෙන් settings වෙනස් කරගන්න පුලුවන්.</p>
+    <a class="btn" href="index.html#dash">Open Dashboard</a>
+  </div>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);let timer;
+function cp(id){navigator.clipboard.writeText($(id).textContent.replace(/-/g,id==='code'?'':'-'));}
+async function pair(){
+  const num=$('num').value.replace(/\D/g,'');const m=$('msg');m.className='msg';
+  if(num.length<9){m.className='msg err';m.textContent='නම්බර් එක වැරදියි';return}
+  $('go').disabled=true;$('go').textContent='⏳ Code එක හදනවා...';
+  try{
+    const r=await fetch('/api/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({number:num})});
+    const d=await r.json();if(!r.ok)throw new Error(d.error);
+    $('code').textContent=d.code;$('pw').textContent=d.password;
+    $('s1').classList.add('hide');$('s2').classList.remove('hide');
+    let tries=0;
+    timer=setInterval(async()=>{
+      tries++;
+      try{const s=await (await fetch('/api/status/'+num)).json();
+        if(s.connected){clearInterval(timer);$('s2').classList.add('hide');$('s3').classList.remove('hide')}}catch{}
+      if(tries>80){clearInterval(timer);$('wait').className='msg err';$('wait').textContent='⌛ Time out. නැවත try කරන්න.'}
+    },3000);
+  }catch(e){m.className='msg err';m.textContent=e.message;$('go').disabled=false;$('go').textContent='Get Pairing Code'}
+}
+</script>
+</body>
+</html>
