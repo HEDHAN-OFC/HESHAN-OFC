@@ -1,0 +1,1 @@
+{ "name": "Multi Device WhatsApp Bot", "env": { "MONGODB_URL": { "description": "MongoDB URL" }, "ADMIN_KEY": { "description": "Developer panel key" } }, "buildpacks": [{ "url": "heroku/nodejs" }] }
