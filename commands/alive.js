@@ -1,8 +1,11 @@
+const fs = require('fs');
+const path = require('path');
 const config = require('../config');
 const { fmtTime } = require('./_helpers');
 
-// Logo එක මෙතනින් වෙනස් කරන්න (හෝ config.js එකේ ALIVE_LOGO දාන්න)
-const LOGO = config.ALIVE_LOGO || 'https://files.catbox.moe/g9m3i1.png';
+// Logo: GitHub එකේ root එකේ තියෙන img.jpg (නැත්නම් public/img.jpg) පාවිච්චි කරනවා
+const root = path.join(__dirname, '..');
+const LOGO_FILE = ['img.jpg', 'public/img.jpg', 'img.png'].map((f) => path.join(root, f)).find((f) => fs.existsSync(f));
 
 module.exports = {
   name: 'alive', aliases: ['bot', 'online'], desc: 'Bot status', cat: 'General',
@@ -48,9 +51,11 @@ ${config.PUBLIC_URL ? '🌐 ' + config.PUBLIC_URL + '\n' : ''}
 > ✨ _Powered by ${s.botName}_`;
 
     try {
-      await x.sock.sendMessage(x.jid, { image: { url: LOGO }, caption }, { quoted: x.m });
-    } catch {
-      await x.reply(caption); // logo load වුණේ නැත්නම් text විතරක්
+      if (!LOGO_FILE) throw new Error('img.jpg ෆයිල් එක හොයාගන්න බැරි වුණා (root folder එකේ දාන්න)');
+      await x.sock.sendMessage(x.jid, { image: fs.readFileSync(LOGO_FILE), caption }, { quoted: x.m });
+    } catch (e) {
+      console.log('alive image error:', e.message);
+      await x.reply(caption); // image යවන්න බැරි වුණොත් text විතරක්
     }
   }
 };
