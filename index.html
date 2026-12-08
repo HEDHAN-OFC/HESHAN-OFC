@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="si">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Multi Device WhatsApp Bot</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+  <nav>
+    <div class="logo"><i>🤖</i> Multi Bot</div>
+    <div class="nl"><a class="hm" href="#features">Features</a><a class="hm" href="#dash">Dashboard</a><a class="btn sm" href="pair.html">Pair Bot</a></div>
+  </nav>
+
+  <section class="hero">
+    <h1>ඔයාගේම <span>WhatsApp Bot</span><br>තත්පර කීපයකින්</h1>
+    <p>Multi-device support, Anti Delete, Anti View Once, Status tools — සියල්ල web dashboard එකෙන්ම පාලනය කරන්න.</p>
+    <div class="row"><a class="btn" href="pair.html">🚀 Bot එකක් හදන්න</a><a class="btn o" href="#dash">⚙️ Dashboard</a></div>
+    <div class="chips">
+      <div class="chip">🟢 Online <b id="st-on">–</b></div>
+      <div class="chip">🤖 Total <b id="st-all">–</b></div>
+      <div class="chip">📦 Capacity <b id="st-max">–</b></div>
+    </div>
+  </section>
+
+  <h2 id="features">✨ Features</h2>
+  <div class="grid">
+    <div class="card"><div class="ico">🗑️</div><h3>Anti Delete</h3><p>මකපු මැසේජ් (text, photo, video, voice) ඔයාට එවනවා.</p></div>
+    <div class="card"><div class="ico">👁️</div><h3>Anti View Once</h3><p>View once එකක් එවපු ගමන් save වෙලා ඔයාට එනවා.</p></div>
+    <div class="card"><div class="ico">📺</div><h3>Status Auto Seen & React</h3><p>අහඹු emoji එකකින් status වලට auto react.</p></div>
+    <div class="card"><div class="ico">📥</div><h3>Status Save</h3><p>"oni, denna, danna, ewanna" කියලා reply කළාම save.</p></div>
+    <div class="card"><div class="ico">🌐</div><h3>Web Control</h3><p>Bot settings web එකෙන්ම, ඕනෑම වෙලාවක වෙනස් කරන්න.</p></div>
+    <div class="card"><div class="ico">💬</div><h3>WhatsApp Settings</h3><p>.setting command එකෙන් chat එකෙන්ම පාලනය.</p></div>
+  </div>
+
+  <h2 id="dash">⚙️ Dashboard</h2>
+  <div class="card narrow" id="login">
+    <h3>Login</h3><p>Pair කරද්දී WhatsApp එකට ආපු number එකයි password එකයි දාන්න.</p>
+    <label>Number</label><input id="l-num" inputmode="numeric" placeholder="94771234567">
+    <label>Password</label><input id="l-pw" type="password" placeholder="••••••••••">
+    <button class="btn" style="width:100%;margin-top:18px" onclick="login()">Login</button>
+    <div class="msg" id="l-msg"></div>
+  </div>
+
+  <div class="card hide" id="panel">
+    <div class="set" style="border:0;padding-top:0">
+      <div><h3 id="p-title">Bot Settings</h3><small id="p-st"></small></div>
+      <button class="btn o sm" onclick="logout()">Logout</button>
+    </div>
+    <div id="toggles"></div>
+    <div class="two">
+      <div><label>Mode</label><select id="f-mode"><option value="private">Private (owner only)</option><option value="public">Public</option></select></div>
+      <div><label>Anti Delete යවන්නේ</label><select id="f-antideleteMode"><option value="inbox">Owner inbox එකට</option><option value="chat">ඒ chat එකටම</option></select></div>
+      <div><label>Bot Name</label><input id="f-botName" maxlength="40"></div>
+      <div><label>Prefix</label><input id="f-prefix" maxlength="3"></div>
+    </div>
+    <label>Status React Emojis (කොමා දාලා)</label><input id="f-statusEmojis">
+    <label>Status Save වචන (කොමා දාලා, හිස් නම් default ඒවා)</label><input id="f-statusSaveKeywords" placeholder="oni, denna, danna, ewanna, ඕනි, දෙන්න">
+    <div class="row" style="margin-top:22px;justify-content:space-between">
+      <button class="btn" onclick="save()">💾 Save Settings</button>
+      <button class="btn red sm" onclick="delBot()">🗑️ Bot Delete</button>
+    </div>
+    <div class="msg" id="p-msg"></div>
+  </div>
+
+  <h2>🛠️ Developer</h2>
+  <div class="card narrow">
+    <label style="margin-top:0">Admin Key</label><input id="a-key" type="password" placeholder="config.js ADMIN_KEY">
+    <button class="btn o sm" style="margin-top:12px" onclick="loadBots()">Bots බලන්න</button>
+    <div id="a-list" style="margin-top:14px"></div>
+  </div>
+
+  <footer>Made with ❤️ • Multi Device WhatsApp Bot</footer>
+</div>
+
+<script>
+const T=[['antidelete','🗑️ Anti Delete','මකපු මැසේජ් එවනවා'],['antiviewonce','👁️ Anti View Once','View once save කරනවා'],
+['statusSeen','👀 Status Auto Seen','Status auto බලනවා'],['statusReact','❤️ Status Auto React','Status වලට react'],
+['statusSave','📥 Status Auto Save','හැම status එකම save'],['alwaysOnline','🟢 Always Online','හැමවිටම online'],
+['autoRead','✔️ Auto Read','මැසේජ් auto read'],['autoTyping','⌨️ Auto Typing','Command වලට typing පෙන්නනවා']];
+const $=id=>document.getElementById(id);
+let token=sessionStorage.getItem('tk');
+function msg(id,t,ok){const e=$(id);e.className='msg '+(ok?'ok':'err');e.textContent=t}
+async function api(p,o={}){const r=await fetch(p,{...o,headers:{'Content-Type':'application/json',Authorization:'Bearer '+token,...(o.headers||{})}});
+ const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||'Error');return d}
+fetch('/api/stats').then(r=>r.json()).then(s=>{$('st-on').textContent=s.online;$('st-all').textContent=s.total;$('st-max').textContent=s.max}).catch(()=>{});
+
+async function login(){try{
+ const d=await api('/api/login',{method:'POST',body:JSON.stringify({number:$('l-num').value,password:$('l-pw').value})});
+ token=d.token;sessionStorage.setItem('tk',token);sessionStorage.setItem('num',d.number);load()}catch(e){msg('l-msg',e.message)}}
+function logout(){sessionStorage.clear();token=null;$('panel').classList.add('hide');$('login').classList.remove('hide')}
+async function load(){try{
+ const d=await api('/api/settings'),s=d.settings;
+ $('login').classList.add('hide');$('panel').classList.remove('hide');
+ $('p-title').textContent='+'+sessionStorage.getItem('num');
+ $('p-st').textContent=d.online?'🟢 Online':'🔴 Offline';
+ $('toggles').innerHTML=T.map(([k,t,d])=>`<div class="set"><div>${t}<small>${d}</small></div><label class="sw"><input type="checkbox" id="t-${k}" ${s[k]?'checked':''}><span></span></label></div>`).join('');
+ ['mode','antideleteMode','botName','prefix'].forEach(k=>$('f-'+k).value=s[k]);
+ ['statusEmojis','statusSaveKeywords'].forEach(k=>$('f-'+k).value=(s[k]||[]).join(', '));
+}catch(e){logout();msg('l-msg',e.message)}}
+async function save(){try{
+ const b={};T.forEach(([k])=>b[k]=$('t-'+k).checked);
+ ['mode','antideleteMode','botName','prefix','statusEmojis','statusSaveKeywords'].forEach(k=>b[k]=$('f-'+k).value);
+ await api('/api/settings',{method:'POST',body:JSON.stringify(b)});msg('p-msg','✅ Save වුණා! Bot එකට ඒ ගමන්ම apply වුණා.',1)}catch(e){msg('p-msg',e.message)}}
+async function delBot(){if(!confirm('Bot එක සම්පූර්ණයෙන්ම delete කරන්නද?'))return;
+ try{await api('/api/delete-bot',{method:'POST'});logout();msg('l-msg','Bot delete වුණා',1)}catch(e){msg('p-msg',e.message)}}
+async function loadBots(){try{
+ const r=await fetch('/api/admin/bots',{headers:{'x-admin-key':$('a-key').value}});const d=await r.json();if(!r.ok)throw new Error(d.error);
+ $('a-list').innerHTML=d.length?'<table>'+d.map(b=>`<tr><td>+${b.number}</td><td>${b.connected?'🟢':'🔴'} ${b.mode||''}</td><td><button class="btn red sm" onclick="rm('${b.number}')">Remove</button></td></tr>`).join('')+'</table>':'<small>Bots නෑ</small>'}
+ catch(e){$('a-list').innerHTML='<div class="msg err">'+e.message+'</div>'}}
+async function rm(n){if(!confirm('+'+n+' remove කරන්නද?'))return;
+ await fetch('/api/admin/remove',{method:'POST',headers:{'Content-Type':'application/json','x-admin-key':$('a-key').value},body:JSON.stringify({number:n})});loadBots()}
+if(token)load();
+</script>
+</body>
+</html>
