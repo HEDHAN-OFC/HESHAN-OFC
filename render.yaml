@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: multi-wa-bot
+    runtime: node
+    buildCommand: npm install
+    startCommand: node index.js
+    envVars:
+      - key: MONGODB_URL
+        sync: false
+      - key: ADMIN_KEY
+        sync: false
