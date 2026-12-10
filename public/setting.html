@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="si">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings • WA Bot</title>
+<style>
+  :root {
+    --bg: #09090b;
+    --card: #111115;
+    --card-2: #18181f;
+    --tx: #f4f4f6;
+    --mut: #9ca3af;
+    --pri: #e11d48;
+    --pri-2: #be123c;
+    --ok: #22c55e;
+    --err: #ef4444;
+    --bd: rgba(255,255,255,0.09);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    background:
+      radial-gradient(circle at top, rgba(225, 29, 72, 0.16), transparent 50%),
+      var(--bg);
+    color: var(--tx);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 18px;
+  }
+  .card {
+    width: 100%;
+    max-width: 450px;
+    background: var(--card);
+    border: 1px solid var(--bd);
+    border-radius: 18px;
+    padding: 22px;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+  }
+  .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 16px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .logo {
+    width: 38px;
+    height: 38px;
+    border-radius: 11px;
+    background: linear-gradient(135deg, var(--pri), #7f1d1d);
+    display: grid;
+    place-items: center;
+    font-size: 18px;
+    font-weight: 700;
+  }
+  h1 { font-size: 18px; margin: 0; }
+  .sub { font-size: 12px; color: var(--mut); margin-top: 2px; font-family: ui-monospace, monospace; }
+  .home-link {
+    font-size: 12.5px;
+    color: #fb7185;
+    text-decoration: none;
+    padding: 6px 10px;
+    border-radius: 9px;
+    border: 1px solid var(--bd);
+    background: var(--card-2);
+  }
+  .stats {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  .stat {
+    background: var(--card-2);
+    border: 1px solid var(--bd);
+    border-radius: 12px;
+    padding: 11px 12px;
+  }
+  .stat-k { font-size: 11px; color: var(--mut); }
+  .stat-v { font-size: 14px; font-weight: 700; margin-top: 3px; font-family: ui-monospace, monospace; }
+  label {
+    display: block;
+    font-size: 12.5px;
+    color: var(--mut);
+    margin: 12px 0 5px;
+    font-weight: 500;
+  }
+  input[type=text], input[type=password], select {
+    width: 100%;
+    padding: 11px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--bd);
+    background: var(--card-2);
+    color: var(--tx);
+    font-size: 14px;
+    outline: none;
+  }
+  input:focus, select:focus { border-color: var(--pri); }
+  .toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--card-2);
+    border: 1px solid var(--bd);
+    border-radius: 12px;
+    padding: 11px 13px;
+    margin-top: 14px;
+    font-size: 14px;
+  }
+  .toggle-row input { width: 18px; height: 18px; accent-color: var(--pri); cursor: pointer; }
+  .btn {
+    width: 100%;
+    margin-top: 12px;
+    padding: 11px 14px;
+    border: 0;
+    border-radius: 10px;
+    background: var(--pri);
+    color: #fff;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: 0.18s ease;
+  }
+  .btn:hover { background: var(--pri-2); }
+  .btn.alt {
+    background: var(--card-2);
+    color: var(--tx);
+    border: 1px solid var(--bd);
+  }
+  .btn.alt:hover { border-color: rgba(255,255,255,0.25); }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  #msg {
+    margin-top: 12px;
+    min-height: 18px;
+    font-size: 13px;
+    text-align: center;
+  }
+  .hide { display: none; }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="head">
+    <div class="brand">
+      <div class="logo">⚙️</div>
+      <div>
+        <h1>Bot Settings</h1>
+        <div class="sub" id="sidTag">/setting</div>
+      </div>
+    </div>
+    <a class="home-link" href="/">← Home</a>
+  </div>
+
+  <div id="login">
+    <label>Password (WhatsApp connecting message එකේ එවපු password එක)</label>
+    <input type="password" id="pw" placeholder="Enter password">
+    <button class="btn" onclick="login()">Login</button>
+  </div>
+
+  <div id="panel" class="hide">
+    <div class="stats">
+      <div class="stat">
+        <div class="stat-k">Bot Number</div>
+        <div class="stat-v" id="botNum">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-k">Uptime</div>
+        <div class="stat-v" id="uptime">-</div>
+      </div>
+    </div>
+
+    <label>Bot Name</label>
+    <input type="text" id="botName" maxlength="30">
+
+    <label>Command Prefix</label>
+    <input type="text" id="prefix" maxlength="3">
+
+    <label>Bot Mode</label>
+    <select id="mode">
+      <option value="public">Public (හැමෝටම)</option>
+      <option value="private">Private (Owner විතරයි)</option>
+    </select>
+
+    <div class="toggle-row">
+      <span>Auto Read Messages</span>
+      <input type="checkbox" id="autoRead">
+    </div>
+
+    <button class="btn" onclick="save()">💾 Save Settings</button>
+
+    <div class="grid-2">
+      <button class="btn alt" onclick="newPw()">🔐 New Password</button>
+      <button class="btn alt" onclick="logout()">Logout</button>
+    </div>
+  </div>
+
+  <div id="msg"></div>
+</div>
+
+<script>
+let token = sessionStorage.getItem('t') || '';
+const $ = (id) => document.getElementById(id);
+
+function say(t, err = false) {
+  $('msg').textContent = t || '';
+  $('msg').style.color = err ? '#ef4444' : '#22c55e';
+}
+
+function fmtUptime(sec) {
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+}
+
+async function api(url, body) {
+  const r = await fetch(url, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'Content-Type': 'application/json', 'x-token': token },
+    body: body ? JSON.stringify(body) : undefined
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Error');
+  return j;
+}
+
+async function login() {
+  try {
+    const j = await api('/api/login', { password: $('pw').value });
+    token = j.token;
+    sessionStorage.setItem('t', token);
+    say('');
+    load();
+  } catch (e) {
+    say(e.message, true);
+  }
+}
+
+async function load() {
+  try {
+    const j = await api('/api/settings');
+    $('login').classList.add('hide');
+    $('panel').classList.remove('hide');
+    $('sidTag').textContent = 'Session: ' + (j.sessionId || 'default');
+    $('botName').value = j.settings.botName;
+    $('prefix').value = j.settings.prefix;
+    $('mode').value = j.settings.mode;
+    $('autoRead').checked = Boolean(j.settings.autoRead);
+    $('botNum').textContent = j.botNumber || 'Not linked';
+    $('uptime').textContent = fmtUptime(j.uptime || 0);
+  } catch {
+    logout();
+  }
+}
+
+async function save() {
+  try {
+    await api('/api/settings', {
+      botName: $('botName').value,
+      prefix: $('prefix').value,
+      mode: $('mode').value,
+      autoRead: $('autoRead').checked
+    });
+    say('✅ Settings save වුණා! දැන්ම active.');
+  } catch (e) {
+    say(e.message, true);
+  }
+}
+
+async function newPw() {
+  if (!confirm('අලුත් password එකක් generate කරන්නද? WhatsApp එකට එවනවා.')) return;
+  try {
+    const j = await api('/api/password', {});
+    say(j.message);
+    setTimeout(logout, 1500);
+  } catch (e) {
+    say(e.message, true);
+  }
+}
+
+function logout() {
+  token = '';
+  sessionStorage.removeItem('t');
+  $('panel').classList.add('hide');
+  $('login').classList.remove('hide');
+}
+
+if (token) load();
+$('pw').addEventListener('keydown', (e) => e.key === 'Enter' && login());
+</script>
+</body>
+</html>
