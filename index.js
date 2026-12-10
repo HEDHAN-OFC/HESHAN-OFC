@@ -1,4 +1,4 @@
-// ============ MAIN (ESM, Baileys v7 - Multi-Instance Fast & Safe) ============
+// ============ MAIN (ESM, Baileys v7 - Unlimited Multi-Bot Fast & Safe) ============
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
@@ -21,32 +21,20 @@ import {
   loadSettings,
   saveSettings,
   getPassword,
-  regenPassword
+  regenPassword,
+  listSessions,
+  ensureSessionRecord
 } from './auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const logger = pino({ level: 'silent' });
-const sessionId = String(config.SESSION_ID || 'bot_default').trim();
+const defaultSessionId = String(config.SESSION_ID || 'heshan-ofc-main').trim();
 
 const commands = new Map();
-let settings = { ...config.DEFAULTS };
-let webPassword = '';
-let sock = null;
-let authClearFn = null;
-let saveCredsFn = null;
-
-let sentConnectMsg = false;
-let pairingRequested = false;
-let activePairCode = null;
-let connState = 'starting'; // starting | qr | pairing | connecting | connected
-let qrDataUrl = null;
-let restarting = false;
-let openedAt = 0;
-let failStreak = 0;
+const instances = new Map(); // sessionId -> isolated bot instance
 let cachedVersion = null;
-const startedAt = Date.now();
 
-// Preload logo buffer once at startup (no disk read on every connect)
+// Preload logo buffer once at startup
 function loadLogoBuffer() {
   const candidates = [
     path.join(__dirname, 'img.jpg'),
@@ -75,7 +63,7 @@ async function loadCommands() {
       const mod = await import(`${pathToFileURL(path.join(dir, f)).href}?v=${Date.now()}`);
       const c = mod?.default;
       if (!c?.name || typeof c.run !== 'function') {
-        console.warn(`⚠️ [${sessionId}] Skipping invalid command: ${f}`);
+        console.warn(`⚠️ Skipping invalid command: ${f}`);
         continue;
       }
       commands.set(String(c.name).toLowerCase(), c);
@@ -83,13 +71,12 @@ async function loadCommands() {
         if (al) commands.set(String(al).toLowerCase(), c);
       });
     } catch (e) {
-      console.error(`❌ [${sessionId}] ${f}:`, e?.message || e);
+      console.error(`❌ ${f}:`, e?.message || e);
     }
   }
-  console.log(`✅ [${sessionId}] Commands loaded: ${new Set(commands.values()).size}`);
+  console.log(`✅ Commands loaded: ${new Set(commands.values()).size}`);
 }
 
-// ---------- fast text extractor ----------
 const getText = (msg) =>
   msg?.conversation ||
   msg?.extendedTextMessage?.text ||
@@ -97,8 +84,47 @@ const getText = (msg) =>
   msg?.videoMessage?.caption ||
   '';
 
-// ---------- fast message handler ----------
-async function handle(m) {
+// ---------- Multi-Instance Manager ----------
+function createInstance(sid) {
+  const cleanId = String(sid || '').trim();
+  if (!cleanId) throw new Error('Invalid session ID');
+  if (instances.has(cleanId)) return instances.get(cleanId);
+
+  const inst = {
+    sessionId: cleanId,
+    settings: { ...config.DEFAULTS },
+    webPassword: '',
+    sock: null,
+    authClearFn: null,
+    saveCredsFn: null,
+    sentConnectMsg: false,
+    pairingRequested: false,
+    activePairCode: null,
+    connState: 'starting', // starting | qr | pairing | connecting | connected
+    qrDataUrl: null,
+    restarting: false,
+    openedAt: 0,
+    failStreak: 0,
+    startedAt: Date.now()
+  };
+
+  instances.set(cleanId, inst);
+  return inst;
+}
+
+async function initInstance(sid) {
+  const cleanId = String(sid || '').trim();
+  await ensureSessionRecord(cleanId, config.DEFAULTS);
+  const inst = createInstance(cleanId);
+  inst.settings = await loadSettings(config.DEFAULTS, cleanId);
+  inst.webPassword = await getPassword(cleanId);
+  if (!inst.sock && !inst.restarting) {
+    await startBotFor(inst, 0);
+  }
+  return inst;
+}
+
+async function handleForInst(inst, m) {
   try {
     if (!m?.message || m.key?.remoteJid === 'status@broadcast') return;
 
@@ -108,11 +134,11 @@ async function handle(m) {
     if (!msg) return;
 
     const text = getText(msg).trim();
-    const prefix = settings.prefix || '.';
+    const prefix = inst.settings.prefix || '.';
     if (!text.startsWith(prefix)) return;
 
-    if (settings.autoRead && sock) {
-      sock.readMessages([m.key]).catch(() => {});
+    if (inst.settings.autoRead && inst.sock) {
+      inst.sock.readMessages([m.key]).catch(() => {});
     }
 
     const from = m.key.remoteJid;
@@ -121,7 +147,7 @@ async function handle(m) {
       m.key.participantAlt,
       m.key.remoteJid,
       m.key.remoteJidAlt,
-      m.key.fromMe && sock?.user?.id
+      m.key.fromMe && inst.sock?.user?.id
     ]
       .filter(Boolean)
       .map((j) => String(j).split('@')[0].split(':')[0]);
@@ -130,7 +156,7 @@ async function handle(m) {
     const senderNum = ids[0] || '';
     const isOwner = Boolean(m.key.fromMe) || ids.some((n) => config.OWNER.includes(n));
 
-    if (settings.mode === 'private' && !isOwner) return;
+    if (inst.settings.mode === 'private' && !isOwner) return;
 
     const body = text.slice(prefix.length).trim();
     if (!body) return;
@@ -148,39 +174,38 @@ async function handle(m) {
       args,
       text: args.join(' '),
       prefix,
-      sessionId,
-      settings,
+      sessionId: inst.sessionId,
+      settings: inst.settings,
       commands,
-      startedAt,
-      reply: (t) => sock.sendMessage(from, { text: String(t) }, { quoted: m })
+      startedAt: inst.startedAt,
+      reply: (t) => inst.sock.sendMessage(from, { text: String(t) }, { quoted: m })
     };
 
-    await cmd.run(sock, m, ctx);
+    await cmd.run(inst.sock, m, ctx);
   } catch (err) {
-    console.error(`❌ [${sessionId}] Handle error:`, err?.message || err);
+    console.error(`❌ [${inst.sessionId}] Handle error:`, err?.message || err);
   }
 }
 
-// ---------- WhatsApp connection ----------
-async function startBot(delayMs = 0) {
-  if (restarting) return;
-  restarting = true;
+async function startBotFor(inst, delayMs = 0) {
+  if (inst.restarting) return;
+  inst.restarting = true;
 
   if (delayMs > 0) {
     await new Promise((r) => setTimeout(r, delayMs));
   }
 
   try {
-    if (sock?.ws) {
+    if (inst.sock?.ws) {
       try {
-        sock.ev.removeAllListeners();
-        sock.ws.close();
+        inst.sock.ev.removeAllListeners();
+        inst.sock.ws.close();
       } catch {}
     }
 
-    const { state, saveCreds, clear } = await useMongoAuthState(sessionId);
-    authClearFn = clear;
-    saveCredsFn = saveCreds;
+    const { state, saveCreds, clear } = await useMongoAuthState(inst.sessionId);
+    inst.authClearFn = clear;
+    inst.saveCredsFn = saveCreds;
 
     if (!cachedVersion) {
       const latest = await fetchLatestBaileysVersion();
@@ -200,64 +225,64 @@ async function startBot(delayMs = 0) {
       generateHighQualityLinkPreview: false
     });
 
-    sock = nextSock;
-    restarting = false;
+    inst.sock = nextSock;
+    inst.restarting = false;
 
     nextSock.ev.on('creds.update', async () => {
       await saveCreds().catch(() => {});
     });
 
     nextSock.ev.on('connection.update', async (update) => {
-      if (sock !== nextSock) return;
+      if (inst.sock !== nextSock) return;
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
-        if (!activePairCode) connState = 'qr';
+        if (!inst.activePairCode) inst.connState = 'qr';
         QRCode.toDataURL(qr, { margin: 1, width: 320 })
           .then((u) => {
-            if (sock === nextSock) qrDataUrl = u;
+            if (inst.sock === nextSock) inst.qrDataUrl = u;
           })
           .catch(() => {});
 
-        if (config.PAIR_NUMBER && !pairingRequested) {
-          requestPair(config.PAIR_NUMBER)
-            .then((c) => console.log(`\n🔑 [${sessionId}] PAIRING CODE: ${c}\n`))
-            .catch((e) => console.error(`[${sessionId}] Pairing error:`, e.message));
-        } else if (!config.PAIR_NUMBER && !activePairCode) {
-          console.log(`📱 [${sessionId}] QR scan කරන්න හෝ / page එක පාවිච්චි කරන්න:`);
+        if (inst.sessionId === defaultSessionId && config.PAIR_NUMBER && !inst.pairingRequested) {
+          requestPairFor(inst, config.PAIR_NUMBER)
+            .then((c) => console.log(`\n🔑 [${inst.sessionId}] PAIRING CODE: ${c}\n`))
+            .catch((e) => console.error(`[${inst.sessionId}] Pairing error:`, e?.message || e));
+        } else if (!inst.activePairCode) {
+          console.log(`📱 [${inst.sessionId}] QR ready on web panel`);
           qrcode.generate(qr, { small: true });
         }
       }
 
       if (connection === 'open') {
-        openedAt = Date.now();
-        console.log(`✅ [${sessionId}] WhatsApp connected`);
-        pairingRequested = false;
-        activePairCode = null;
-        qrDataUrl = null;
-        connState = 'connected';
+        inst.openedAt = Date.now();
+        console.log(`✅ [${inst.sessionId}] WhatsApp connected`);
+        inst.pairingRequested = false;
+        inst.activePairCode = null;
+        inst.qrDataUrl = null;
+        inst.connState = 'connected';
 
-        webPassword = await getPassword(sessionId);
+        inst.webPassword = await getPassword(inst.sessionId);
         const botNumber = nextSock.user?.id ? nextSock.user.id.split('@')[0].split(':')[0] : '';
         await Promise.all([
           saveCreds().catch(() => {}),
-          markSessionLinked(sessionId, botNumber).catch(() => {})
+          markSessionLinked(inst.sessionId, botNumber).catch(() => {})
         ]);
 
-        if (!sentConnectMsg && botNumber) {
-          sentConnectMsg = true;
+        if (!inst.sentConnectMsg && botNumber) {
+          inst.sentConnectMsg = true;
           const baseUrl = (config.WEB_URL || `http://localhost:${config.PORT}`).replace(/\/+$/, '');
           const caption =
-            `✅ *${settings.botName} Connected!*\n\n` +
-            `🆔 Session    : ${sessionId}\n` +
+            `✅ *${inst.settings.botName} Connected!*\n\n` +
+            `🆔 Session    : ${inst.sessionId}\n` +
             `🤖 Bot Number : ${botNumber}\n` +
-            `🔣 Prefix     : ${settings.prefix}\n` +
-            `⚙️ Mode       : ${settings.mode}\n\n` +
+            `🔣 Prefix     : ${inst.settings.prefix}\n` +
+            `⚙️ Mode       : ${inst.settings.mode}\n\n` +
             `🌐 Home       : ${baseUrl}\n` +
-            `⚙️ Settings   : ${baseUrl}/setting\n` +
-            `🔐 Password   : ${webPassword}\n\n` +
-            `Settings වෙනස් කරන්න ${baseUrl}/setting වෙත යන්න.\n` +
-            `Commands බලන්න: ${settings.prefix}menu`;
+            `⚙️ Settings   : ${baseUrl}/setting?session=${encodeURIComponent(inst.sessionId)}\n` +
+            `🔐 Password   : ${inst.webPassword}\n\n` +
+            `Settings වෙනස් කරන්න web panel එකට login වෙන්න.\n` +
+            `Commands බලන්න: ${inst.settings.prefix}menu`;
 
           const jid = `${botNumber}@s.whatsapp.net`;
           if (logoBuffer) {
@@ -270,8 +295,8 @@ async function startBot(delayMs = 0) {
         }
 
         setTimeout(() => {
-          if (sock === nextSock && connState === 'connected') {
-            failStreak = 0;
+          if (inst.sock === nextSock && inst.connState === 'connected') {
+            inst.failStreak = 0;
           }
         }, 15000);
       }
@@ -281,36 +306,36 @@ async function startBot(delayMs = 0) {
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         const isLoggedOut = statusCode === DisconnectReason.loggedOut;
         const isRestartRequired = statusCode === DisconnectReason.restartRequired;
-        const livedMs = openedAt ? Date.now() - openedAt : 999999;
+        const livedMs = inst.openedAt ? Date.now() - inst.openedAt : 999999;
 
-        qrDataUrl = null;
-        pairingRequested = false;
+        inst.qrDataUrl = null;
+        inst.pairingRequested = false;
 
         if (!isRestartRequired) {
-          activePairCode = null;
+          inst.activePairCode = null;
         }
 
         if (isLoggedOut) {
-          console.log(`❌ [${sessionId}] Logged out (401). Clearing session...`);
-          failStreak = 0;
-          connState = 'starting';
-          sentConnectMsg = false;
+          console.log(`❌ [${inst.sessionId}] Logged out (401). Clearing session...`);
+          inst.failStreak = 0;
+          inst.connState = 'starting';
+          inst.sentConnectMsg = false;
           await clear().catch(() => {});
-          startBot(1200);
+          startBotFor(inst, 1200);
           return;
         }
 
         if (livedMs < 12000 && !isRestartRequired) {
-          failStreak++;
+          inst.failStreak++;
         }
 
-        connState = activePairCode ? 'pairing' : 'connecting';
+        inst.connState = inst.activePairCode ? 'pairing' : 'connecting';
         const backoffMs = isRestartRequired
           ? 300
-          : Math.min(25000, 1500 * Math.pow(2, Math.min(failStreak, 4)));
+          : Math.min(25000, 1500 * Math.pow(2, Math.min(inst.failStreak, 4)));
 
-        console.log(`🔄 [${sessionId}] Reconnecting in ${backoffMs}ms (code: ${statusCode || 'unknown'})`);
-        startBot(backoffMs);
+        console.log(`🔄 [${inst.sessionId}] Reconnecting in ${backoffMs}ms (code: ${statusCode || 'unknown'})`);
+        startBotFor(inst, backoffMs);
       }
     });
 
@@ -322,23 +347,22 @@ async function startBot(delayMs = 0) {
           const ts = Number(m.messageTimestamp || 0) * 1000;
           if (ts && Date.now() - ts > 15000) continue;
         }
-        handle(m).catch((e) => console.error('cmd error:', e?.message || e));
+        handleForInst(inst, m).catch((e) => console.error('cmd error:', e?.message || e));
       }
     });
   } catch (err) {
-    restarting = false;
-    connState = 'connecting';
-    console.error(`[${sessionId}] startBot error:`, err?.message || err);
-    startBot(2000);
+    inst.restarting = false;
+    inst.connState = 'connecting';
+    console.error(`[${inst.sessionId}] startBot error:`, err?.message || err);
+    startBotFor(inst, 2000);
   }
 }
 
-// ---------- Pair code ----------
-async function requestPair(number) {
-  if (!sock || connState === 'connected' || sock.authState?.creds?.registered) {
-    throw new Error('Bot දැනටමත් connect වෙලා තියෙන්නේ');
+async function requestPairFor(inst, number) {
+  if (!inst?.sock || inst.connState === 'connected' || inst.sock.authState?.creds?.registered) {
+    throw new Error('මේ Session එක දැනටමත් connect වෙලා තියෙන්නේ. අලුත් Session ID එකක් සාදා link කරන්න.');
   }
-  if (connState === 'starting') {
+  if (inst.connState === 'starting') {
     throw new Error('Bot socket එක ready වෙනවා... තත්පර 2-3කින් නැවත try කරන්න');
   }
 
@@ -347,9 +371,9 @@ async function requestPair(number) {
     throw new Error('Number එක වැරදියි (country code එක්ක, උදා: 94771234567)');
   }
 
-  pairingRequested = true;
+  inst.pairingRequested = true;
   try {
-    const rawCode = await sock.requestPairingCode(n);
+    const rawCode = await inst.sock.requestPairingCode(n);
     const formatted =
       String(rawCode || '')
         .replace(/[^a-zA-Z0-9]/g, '')
@@ -357,26 +381,26 @@ async function requestPair(number) {
         .match(/.{1,4}/g)
         ?.join('-') || rawCode;
 
-    activePairCode = formatted;
-    connState = 'pairing';
+    inst.activePairCode = formatted;
+    inst.connState = 'pairing';
     return formatted;
   } catch (e) {
-    pairingRequested = false;
-    activePairCode = null;
+    inst.pairingRequested = false;
+    inst.activePairCode = null;
     throw new Error(e?.message || 'Pairing code ගන්න බැරි වුණා, නැවත try කරන්න');
   }
 }
 
-async function resetSessionForPair() {
-  activePairCode = null;
-  pairingRequested = false;
-  qrDataUrl = null;
-  sentConnectMsg = false;
-  connState = 'starting';
-  if (authClearFn) {
-    await authClearFn().catch(() => {});
+async function resetSessionForInst(inst) {
+  inst.activePairCode = null;
+  inst.pairingRequested = false;
+  inst.qrDataUrl = null;
+  inst.sentConnectMsg = false;
+  inst.connState = 'starting';
+  if (inst.authClearFn) {
+    await inst.authClearFn().catch(() => {});
   }
-  startBot(400);
+  startBotFor(inst, 400);
 }
 
 // ---------- Web panel ----------
@@ -385,7 +409,7 @@ function startWeb() {
   app.use(express.json({ limit: '16kb' }));
   app.use(express.static(path.join(__dirname, 'public')));
 
-  const tokens = new Map();
+  const tokens = new Map(); // token -> { sessionId, exp }
   const tries = new Map();
   const pairTries = new Map();
 
@@ -397,10 +421,11 @@ function startWeb() {
 
   const auth = (req, res, next) => {
     const t = req.headers['x-token'];
-    const exp = tokens.get(t);
-    if (!exp || exp < Date.now()) {
+    const rec = tokens.get(t);
+    if (!rec || rec.exp < Date.now()) {
       return res.status(401).json({ error: 'Unauthorized' });
     }
+    req.authSessionId = rec.sessionId;
     next();
   };
 
@@ -412,19 +437,52 @@ function startWeb() {
     res.redirect('/#pairSection');
   });
 
-  app.get('/api/status', (req, res) => {
+  app.get('/api/status', async (req, res) => {
+    const targetSid = String(req.query.session || defaultSessionId).trim();
+    const inst = instances.get(targetSid) || (await initInstance(targetSid));
+
     const botNumber =
-      connState === 'connected' && sock?.user
-        ? sock.user.id.split('@')[0].split(':')[0]
+      inst.connState === 'connected' && inst.sock?.user
+        ? inst.sock.user.id.split('@')[0].split(':')[0]
         : null;
-    res.json({
-      state: connState,
-      sessionId,
-      botName: settings.botName,
-      qr: connState === 'qr' ? qrDataUrl : null,
-      pairCode: activePairCode,
-      botNumber
+
+    const allSessions = await listSessions(defaultSessionId).catch(() => []);
+    const mergedSessions = allSessions.map((s) => {
+      const live = instances.get(s.sessionId);
+      return {
+        ...s,
+        state: live?.connState || (s.linkedNumber ? 'saved' : 'ready'),
+        liveNumber: live?.sock?.user?.id
+          ? live.sock.user.id.split('@')[0].split(':')[0]
+          : s.linkedNumber || ''
+      };
     });
+
+    res.json({
+      state: inst.connState,
+      sessionId: inst.sessionId,
+      botName: inst.settings.botName,
+      qr: inst.connState === 'qr' ? inst.qrDataUrl : null,
+      pairCode: inst.activePairCode,
+      botNumber,
+      sessions: mergedSessions
+    });
+  });
+
+  app.post('/api/create-session', async (req, res) => {
+    try {
+      const rawName = String(req.body?.sessionId || '')
+        .trim()
+        .replace(/[^a-zA-Z0-9_-]/g, '-');
+      const newSid = rawName || `bot-${Date.now().toString(36)}`;
+      if (instances.has(newSid) && instances.get(newSid).connState === 'connected') {
+        return res.status(400).json({ error: 'මේ Session ID එක දැනටමත් connected! වෙන නමක් දෙන්න.' });
+      }
+      await initInstance(newSid);
+      res.json({ ok: true, sessionId: newSid });
+    } catch (e) {
+      res.status(400).json({ error: e.message });
+    }
   });
 
   app.post('/api/pair', async (req, res) => {
@@ -435,15 +493,17 @@ function startWeb() {
       r.n = 0;
       r.reset = now + 600000;
     }
-    if (r.n >= 12) {
-      return res.status(429).json({ error: 'Too many attempts. විනාඩි 10කින් try කරන්න.' });
+    if (r.n >= 20) {
+      return res.status(429).json({ error: 'Too many attempts. ටික වෙලාවකින් try කරන්න.' });
     }
     r.n++;
     pairTries.set(ip, r);
 
     try {
-      const code = await requestPair(req.body?.number);
-      res.json({ code, state: connState });
+      const targetSid = String(req.body?.sessionId || defaultSessionId).trim();
+      const inst = instances.get(targetSid) || (await initInstance(targetSid));
+      const code = await requestPairFor(inst, req.body?.number);
+      res.json({ code, state: inst.connState, sessionId: inst.sessionId });
     } catch (e) {
       res.status(400).json({ error: e.message });
     }
@@ -451,14 +511,20 @@ function startWeb() {
 
   app.post('/api/reset-pair', async (req, res) => {
     try {
-      await resetSessionForPair();
-      res.json({ ok: true, message: 'Session reset කළා. අලුත් QR / Pair code ready වෙනවා...' });
+      const targetSid = String(req.body?.sessionId || defaultSessionId).trim();
+      const inst = instances.get(targetSid) || (await initInstance(targetSid));
+      await resetSessionForInst(inst);
+      res.json({
+        ok: true,
+        sessionId: inst.sessionId,
+        message: 'Session reset කළා. අලුත් QR / Pair code ready වෙනවා...'
+      });
     } catch (e) {
       res.status(500).json({ error: e.message });
     }
   });
 
-  app.post('/api/login', (req, res) => {
+  app.post('/api/login', async (req, res) => {
     const ip = req.ip;
     const now = Date.now();
     const r = tries.get(ip) || { n: 0, reset: now + 600000 };
@@ -466,35 +532,45 @@ function startWeb() {
       r.n = 0;
       r.reset = now + 600000;
     }
-    if (r.n >= 10) {
+    if (r.n >= 12) {
       return res.status(429).json({ error: 'Too many attempts. පස්සේ try කරන්න.' });
     }
     r.n++;
     tries.set(ip, r);
 
-    if (!same(req.body?.password || '', webPassword)) {
+    const targetSid = String(req.body?.sessionId || defaultSessionId).trim();
+    const inst = instances.get(targetSid) || (await initInstance(targetSid));
+    const currentPass = await getPassword(targetSid);
+    inst.webPassword = currentPass;
+
+    if (!same(req.body?.password || '', currentPass)) {
       return res.status(401).json({ error: 'Password වැරදියි' });
     }
 
     const token = crypto.randomBytes(24).toString('hex');
-    tokens.set(token, now + 3600000);
-    res.json({ token });
+    tokens.set(token, { sessionId: targetSid, exp: now + 3600000 });
+    res.json({ token, sessionId: targetSid });
   });
 
-  app.get('/api/settings', auth, (req, res) => {
-    const botNumber = sock?.user ? sock.user.id.split('@')[0].split(':')[0] : null;
+  app.get('/api/settings', auth, async (req, res) => {
+    const targetSid = req.authSessionId || defaultSessionId;
+    const inst = instances.get(targetSid) || (await initInstance(targetSid));
+    const botNumber = inst.sock?.user ? inst.sock.user.id.split('@')[0].split(':')[0] : null;
     res.json({
-      sessionId,
-      settings,
+      sessionId: inst.sessionId,
+      settings: inst.settings,
       botNumber,
-      state: connState,
-      uptime: Math.floor((Date.now() - startedAt) / 1000)
+      state: inst.connState,
+      uptime: Math.floor((Date.now() - inst.startedAt) / 1000)
     });
   });
 
   app.post('/api/settings', auth, async (req, res) => {
+    const targetSid = req.authSessionId || defaultSessionId;
+    const inst = instances.get(targetSid) || (await initInstance(targetSid));
     const b = req.body || {};
-    const next = { ...settings };
+    const next = { ...inst.settings };
+
     if (typeof b.botName === 'string' && b.botName.trim()) {
       next.botName = b.botName.trim().slice(0, 30);
     }
@@ -507,19 +583,26 @@ function startWeb() {
     if (typeof b.autoRead === 'boolean') {
       next.autoRead = b.autoRead;
     }
-    settings = next;
-    await saveSettings(settings, sessionId);
-    res.json({ ok: true, settings });
+
+    inst.settings = next;
+    await saveSettings(inst.settings, inst.sessionId);
+    res.json({ ok: true, settings: inst.settings });
   });
 
   app.post('/api/password', auth, async (req, res) => {
-    webPassword = await regenPassword(sessionId);
-    tokens.clear();
-    if (sock?.user) {
-      const n = sock.user.id.split('@')[0].split(':')[0];
-      sock
+    const targetSid = req.authSessionId || defaultSessionId;
+    const inst = instances.get(targetSid) || (await initInstance(targetSid));
+    inst.webPassword = await regenPassword(inst.sessionId);
+
+    for (const [tk, rec] of tokens.entries()) {
+      if (rec.sessionId === inst.sessionId) tokens.delete(tk);
+    }
+
+    if (inst.sock?.user) {
+      const n = inst.sock.user.id.split('@')[0].split(':')[0];
+      inst.sock
         .sendMessage(`${n}@s.whatsapp.net`, {
-          text: `🔐 New Web Password (${sessionId}): ${webPassword}`
+          text: `🔐 New Web Password (${inst.sessionId}): ${inst.webPassword}`
         })
         .catch(() => {});
     }
@@ -527,19 +610,27 @@ function startWeb() {
   });
 
   app.listen(config.PORT, () => {
-    console.log(`🌐 [${sessionId}] Web panel: http://localhost:${config.PORT}`);
+    console.log(`🌐 Web panel: http://localhost:${config.PORT}`);
   });
 }
 
 // ---------- boot ----------
 (async () => {
   await mongoose.connect(config.MONGODB_URI);
-  console.log(`✅ [${sessionId}] MongoDB connected`);
-  settings = await loadSettings(config.DEFAULTS, sessionId);
-  webPassword = await getPassword(sessionId);
+  console.log(`✅ MongoDB connected`);
   await loadCommands();
   startWeb();
-  await startBot();
+
+  // Start main bot + auto-restore all previously linked bots from DB
+  await initInstance(defaultSessionId);
+  const saved = await listSessions(defaultSessionId);
+  for (const s of saved) {
+    if (s.sessionId !== defaultSessionId && s.linkedNumber) {
+      initInstance(s.sessionId).catch((e) =>
+        console.error(`[${s.sessionId}] restore error:`, e?.message || e)
+      );
+    }
+  }
 })();
 
 process.on('unhandledRejection', (e) => console.error('unhandled:', e?.message || e));
