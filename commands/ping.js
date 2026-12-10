@@ -5,31 +5,14 @@ export default {
   run: async (sock, m, ctx) => {
     const start = performance.now();
 
-    const reactTask = sock
-      .sendMessage(ctx.from, { react: { text: '❄️', key: m.key } })
-      .catch(() => {});
+    // Non-blocking reaction so reply is never delayed
+    sock.sendMessage(ctx.from, { react: { text: '❄️', key: m.key } }).catch(() => {});
 
-    const replyTask = sock.sendMessage(
-      ctx.from,
-      {
-        text:
-          `*𝐇𝐄𝐒𝐇𝐀𝐍 𝐎𝐅𝐂 𝐁𝐎𝐓 🚀*\n` +
-          `> *➥ꜱᴩᴇᴇᴅ ᴄᴀʟᴄᴜʟᴀᴛɪɴɢ...*`
-      },
-      { quoted: m }
-    );
-
-    const [, sentMsg] = await Promise.all([reactTask, replyTask]);
     const ms = Math.max(1, Math.round(performance.now() - start));
-
-    const finalText =
+    const msgText =
       `*𝐇𝐄𝐒𝐇𝐀𝐍 𝐎𝐅𝐂 𝐁𝐎𝐓 🚀*\n` +
       `> *➥ꜱᴩᴇᴇᴅ ${ms}ᴍꜱ*`;
 
-    if (sentMsg?.key) {
-      await sock
-        .sendMessage(ctx.from, { text: finalText, edit: sentMsg.key })
-        .catch(() => {});
-    }
+    await sock.sendMessage(ctx.from, { text: msgText }, { quoted: m });
   }
 };
