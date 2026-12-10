@@ -215,7 +215,7 @@
     min-height: 18px;
     font-size: 13px;
     text-align: center;
-    line-height: 1.4;
+    line-height: 1.45;
   }
   .hide { display: none; }
 </style>
@@ -300,6 +300,12 @@ function showCode(code) {
   $('codeBox').classList.remove('hide');
 }
 
+function hideCode() {
+  lastCode = '';
+  $('code').textContent = '---- ----';
+  $('codeBox').classList.add('hide');
+}
+
 function copyCode() {
   if (!lastCode) return;
   navigator.clipboard?.writeText(lastCode).then(() => say('Code එක copy වුණා!'));
@@ -349,6 +355,7 @@ async function poll() {
 
 async function getCode() {
   say('');
+  hideCode();
   const btn = $('pairBtn');
   btn.disabled = true;
   btn.textContent = 'Code සාදමින්...';
@@ -363,7 +370,12 @@ async function getCode() {
     showCode(j.code);
     say('මේ code එක WhatsApp > Linked Devices හි ඇතුළත් කරන්න.');
   } catch (e) {
-    say(e.message, 'err');
+    const raw = String(e?.message || '');
+    if (raw.toLowerCase().includes('rate-overlimit')) {
+      say('WhatsApp pairing limit එකට ඇවිත්. විනාඩි 20–30කින් නැවත try කරන්න (නැත්නම් QR Code tab එක පාවිච්චි කරන්න).', 'err');
+    } else {
+      say(raw || 'Error', 'err');
+    }
   } finally {
     btn.disabled = false;
     btn.textContent = 'Pair Code ගන්න';
@@ -372,8 +384,7 @@ async function getCode() {
 
 async function resetPair() {
   say('Session reset කරමින්...', 'info');
-  lastCode = '';
-  $('codeBox').classList.add('hide');
+  hideCode();
   $('qr').classList.add('hide');
   $('qrwait').classList.remove('hide');
   try {
@@ -386,6 +397,10 @@ async function resetPair() {
   }
   poll();
 }
+
+$('num').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') getCode();
+});
 
 poll();
 </script>
