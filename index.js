@@ -1,4 +1,4 @@
-// ============ MAIN (ESM, Baileys v7 - Multi-Instance Ready) ============
+// ============ MAIN (ESM, Baileys v7 - Multi-Instance Fast & Safe) ============
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
@@ -17,6 +17,7 @@ import makeWASocket, {
 import config from './config.js';
 import {
   useMongoAuthState,
+  markSessionLinked,
   loadSettings,
   saveSettings,
   getPassword,
@@ -25,7 +26,7 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const logger = pino({ level: 'silent' });
-const sessionId = config.SESSION_ID || 'bot_default';
+const sessionId = String(config.SESSION_ID || 'bot_default').trim();
 
 const commands = new Map();
 let settings = { ...config.DEFAULTS };
@@ -42,25 +43,34 @@ let qrDataUrl = null;
 let restarting = false;
 let openedAt = 0;
 let failStreak = 0;
+let cachedVersion = null;
 const startedAt = Date.now();
 
-// ---------- resolve logo (img.jpg) ----------
-function resolveLogoPath() {
+// Preload logo buffer once at startup (no disk read on every connect)
+function loadLogoBuffer() {
   const candidates = [
     path.join(__dirname, 'img.jpg'),
     path.join(__dirname, 'public', 'img.jpg'),
     path.join(__dirname, 'assets', 'img.jpg')
   ];
-  return candidates.find((p) => fs.existsSync(p)) || null;
+  const hit = candidates.find((p) => fs.existsSync(p));
+  if (!hit) return null;
+  try {
+    return fs.readFileSync(hit);
+  } catch {
+    return null;
+  }
 }
+const logoBuffer = loadLogoBuffer();
 
-// ---------- load commands/ (safe) ----------
+// ---------- load commands/ (fast & safe) ----------
 async function loadCommands() {
   commands.clear();
   const dir = path.join(__dirname, 'commands');
   if (!fs.existsSync(dir)) return;
 
-  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.js'))) {
+  const files = fs.readdirSync(dir).filter((x) => x.endsWith('.js'));
+  for (const f of files) {
     try {
       const mod = await import(`${pathToFileURL(path.join(dir, f)).href}?v=${Date.now()}`);
       const c = mod?.default;
@@ -79,14 +89,15 @@ async function loadCommands() {
   console.log(`✅ [${sessionId}] Commands loaded: ${new Set(commands.values()).size}`);
 }
 
-// ---------- message handler (crash-proof) ----------
+// ---------- fast text extractor ----------
 const getText = (msg) =>
-  msg.conversation ||
-  msg.extendedTextMessage?.text ||
-  msg.imageMessage?.caption ||
-  msg.videoMessage?.caption ||
+  msg?.conversation ||
+  msg?.extendedTextMessage?.text ||
+  msg?.imageMessage?.caption ||
+  msg?.videoMessage?.caption ||
   '';
 
+// ---------- fast message handler ----------
 async function handle(m) {
   try {
     if (!m?.message || m.key?.remoteJid === 'status@broadcast') return;
@@ -96,13 +107,13 @@ async function handle(m) {
     if (msg.viewOnceMessageV2) msg = msg.viewOnceMessageV2.message;
     if (!msg) return;
 
-    if (settings.autoRead && sock) {
-      sock.readMessages([m.key]).catch(() => {});
-    }
-
     const text = getText(msg).trim();
     const prefix = settings.prefix || '.';
     if (!text.startsWith(prefix)) return;
+
+    if (settings.autoRead && sock) {
+      sock.readMessages([m.key]).catch(() => {});
+    }
 
     const from = m.key.remoteJid;
     const ids = [
@@ -171,10 +182,13 @@ async function startBot(delayMs = 0) {
     authClearFn = clear;
     saveCredsFn = saveCreds;
 
-    const { version } = await fetchLatestBaileysVersion();
+    if (!cachedVersion) {
+      const latest = await fetchLatestBaileysVersion();
+      cachedVersion = latest.version;
+    }
 
     const nextSock = makeWASocket({
-      version,
+      version: cachedVersion,
       logger,
       auth: {
         creds: state.creds,
@@ -190,7 +204,7 @@ async function startBot(delayMs = 0) {
     restarting = false;
 
     nextSock.ev.on('creds.update', async () => {
-      await saveCreds();
+      await saveCreds().catch(() => {});
     });
 
     nextSock.ev.on('connection.update', async (update) => {
@@ -198,9 +212,7 @@ async function startBot(delayMs = 0) {
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
-        if (!activePairCode) {
-          connState = 'qr';
-        }
+        if (!activePairCode) connState = 'qr';
         QRCode.toDataURL(qr, { margin: 1, width: 320 })
           .then((u) => {
             if (sock === nextSock) qrDataUrl = u;
@@ -224,11 +236,17 @@ async function startBot(delayMs = 0) {
         activePairCode = null;
         qrDataUrl = null;
         connState = 'connected';
-        await saveCreds();
 
-        if (!sentConnectMsg && nextSock.user?.id) {
+        // Refresh password for this bot session & save creds + linked session info
+        webPassword = await getPassword(sessionId);
+        const botNumber = nextSock.user?.id ? nextSock.user.id.split('@')[0].split(':')[0] : '';
+        await Promise.all([
+          saveCreds().catch(() => {}),
+          markSessionLinked(sessionId, botNumber).catch(() => {})
+        ]);
+
+        if (!sentConnectMsg && botNumber) {
           sentConnectMsg = true;
-          const botNumber = nextSock.user.id.split('@')[0].split(':')[0];
           const url = config.WEB_URL || `http://localhost:${config.PORT}`;
           const caption =
             `✅ *${settings.botName} Connected!*\n\n` +
@@ -242,21 +260,12 @@ async function startBot(delayMs = 0) {
             `Commands බලන්න: ${settings.prefix}menu`;
 
           const jid = `${botNumber}@s.whatsapp.net`;
-          const logoPath = resolveLogoPath();
-
-          if (logoPath) {
-            await nextSock
-              .sendMessage(jid, {
-                image: fs.readFileSync(logoPath),
-                caption
-              })
-              .catch(async () => {
-                await nextSock.sendMessage(jid, { text: caption }).catch(() => {});
-              });
+          if (logoBuffer) {
+            nextSock
+              .sendMessage(jid, { image: logoBuffer, caption })
+              .catch(() => nextSock.sendMessage(jid, { text: caption }).catch(() => {}));
           } else {
-            await nextSock
-              .sendMessage(jid, { text: caption })
-              .catch((e) => console.error('connect msg error:', e.message));
+            nextSock.sendMessage(jid, { text: caption }).catch(() => {});
           }
         }
 
@@ -268,7 +277,7 @@ async function startBot(delayMs = 0) {
       }
 
       if (connection === 'close') {
-        await saveCreds();
+        await saveCreds().catch(() => {});
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         const isLoggedOut = statusCode === DisconnectReason.loggedOut;
         const isRestartRequired = statusCode === DisconnectReason.restartRequired;
@@ -286,8 +295,8 @@ async function startBot(delayMs = 0) {
           failStreak = 0;
           connState = 'starting';
           sentConnectMsg = false;
-          await clear();
-          startBot(1500);
+          await clear().catch(() => {});
+          startBot(1200);
           return;
         }
 
@@ -297,8 +306,8 @@ async function startBot(delayMs = 0) {
 
         connState = activePairCode ? 'pairing' : 'connecting';
         const backoffMs = isRestartRequired
-          ? 500
-          : Math.min(30000, 2000 * Math.pow(2, Math.min(failStreak, 4)));
+          ? 300
+          : Math.min(25000, 1500 * Math.pow(2, Math.min(failStreak, 4)));
 
         console.log(`🔄 [${sessionId}] Reconnecting in ${backoffMs}ms (code: ${statusCode || 'unknown'})`);
         startBot(backoffMs);
@@ -306,16 +315,21 @@ async function startBot(delayMs = 0) {
     });
 
     nextSock.ev.on('messages.upsert', ({ messages, type }) => {
-      if (type !== 'notify') return;
+      if (type !== 'notify' && type !== 'append') return;
       for (const m of messages) {
-        handle(m).catch((e) => console.error('cmd error:', e.message));
+        if (!m?.message) continue;
+        if (type === 'append') {
+          const ts = Number(m.messageTimestamp || 0) * 1000;
+          if (ts && Date.now() - ts > 15000) continue;
+        }
+        handle(m).catch((e) => console.error('cmd error:', e?.message || e));
       }
     });
   } catch (err) {
     restarting = false;
     connState = 'connecting';
-    console.error(`[${sessionId}] startBot error:`, err.message);
-    startBot(2500);
+    console.error(`[${sessionId}] startBot error:`, err?.message || err);
+    startBot(2000);
   }
 }
 
@@ -360,9 +374,9 @@ async function resetSessionForPair() {
   sentConnectMsg = false;
   connState = 'starting';
   if (authClearFn) {
-    await authClearFn();
+    await authClearFn().catch(() => {});
   }
-  startBot(500);
+  startBot(400);
 }
 
 // ---------- Web panel ----------
