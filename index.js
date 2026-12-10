@@ -40,7 +40,19 @@ let activePairCode = null;
 let connState = 'starting'; // starting | qr | pairing | connecting | connected
 let qrDataUrl = null;
 let restarting = false;
+let openedAt = 0;
+let failStreak = 0;
 const startedAt = Date.now();
+
+// ---------- resolve logo (img.jpg) ----------
+function resolveLogoPath() {
+  const candidates = [
+    path.join(__dirname, 'img.jpg'),
+    path.join(__dirname, 'public', 'img.jpg'),
+    path.join(__dirname, 'assets', 'img.jpg')
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || null;
+}
 
 // ---------- load commands/ (safe) ----------
 async function loadCommands() {
@@ -206,6 +218,7 @@ async function startBot(delayMs = 0) {
       }
 
       if (connection === 'open') {
+        openedAt = Date.now();
         console.log(`✅ [${sessionId}] WhatsApp connected`);
         pairingRequested = false;
         activePairCode = null;
@@ -217,21 +230,41 @@ async function startBot(delayMs = 0) {
           sentConnectMsg = true;
           const botNumber = nextSock.user.id.split('@')[0].split(':')[0];
           const url = config.WEB_URL || `http://localhost:${config.PORT}`;
-          await nextSock
-            .sendMessage(`${botNumber}@s.whatsapp.net`, {
-              text:
-                `✅ *${settings.botName} Connected!*\n\n` +
-                `🆔 Session    : ${sessionId}\n` +
-                `🤖 Bot Number : ${botNumber}\n` +
-                `🔣 Prefix     : ${settings.prefix}\n` +
-                `⚙️ Mode       : ${settings.mode}\n\n` +
-                `🌐 Web Panel  : ${url}\n` +
-                `🔐 Password   : ${webPassword}\n\n` +
-                `Settings වෙනස් කරන්න web panel එකට login වෙන්න.\n` +
-                `Commands බලන්න: ${settings.prefix}menu`
-            })
-            .catch((e) => console.error('connect msg error:', e.message));
+          const caption =
+            `✅ *${settings.botName} Connected!*\n\n` +
+            `🆔 Session    : ${sessionId}\n` +
+            `🤖 Bot Number : ${botNumber}\n` +
+            `🔣 Prefix     : ${settings.prefix}\n` +
+            `⚙️ Mode       : ${settings.mode}\n\n` +
+            `🌐 Web Panel  : ${url}\n` +
+            `🔐 Password   : ${webPassword}\n\n` +
+            `Settings වෙනස් කරන්න web panel එකට login වෙන්න.\n` +
+            `Commands බලන්න: ${settings.prefix}menu`;
+
+          const jid = `${botNumber}@s.whatsapp.net`;
+          const logoPath = resolveLogoPath();
+
+          if (logoPath) {
+            await nextSock
+              .sendMessage(jid, {
+                image: fs.readFileSync(logoPath),
+                caption
+              })
+              .catch(async () => {
+                await nextSock.sendMessage(jid, { text: caption }).catch(() => {});
+              });
+          } else {
+            await nextSock
+              .sendMessage(jid, { text: caption })
+              .catch((e) => console.error('connect msg error:', e.message));
+          }
         }
+
+        setTimeout(() => {
+          if (sock === nextSock && connState === 'connected') {
+            failStreak = 0;
+          }
+        }, 15000);
       }
 
       if (connection === 'close') {
@@ -239,6 +272,7 @@ async function startBot(delayMs = 0) {
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         const isLoggedOut = statusCode === DisconnectReason.loggedOut;
         const isRestartRequired = statusCode === DisconnectReason.restartRequired;
+        const livedMs = openedAt ? Date.now() - openedAt : 999999;
 
         qrDataUrl = null;
         pairingRequested = false;
@@ -249,16 +283,25 @@ async function startBot(delayMs = 0) {
 
         if (isLoggedOut) {
           console.log(`❌ [${sessionId}] Logged out (401). Clearing session...`);
+          failStreak = 0;
           connState = 'starting';
           sentConnectMsg = false;
           await clear();
-          startBot(1000);
+          startBot(1500);
           return;
         }
 
+        if (livedMs < 12000 && !isRestartRequired) {
+          failStreak++;
+        }
+
         connState = activePairCode ? 'pairing' : 'connecting';
-        const waitMs = isRestartRequired ? 0 : 2000;
-        startBot(waitMs);
+        const backoffMs = isRestartRequired
+          ? 500
+          : Math.min(30000, 2000 * Math.pow(2, Math.min(failStreak, 4)));
+
+        console.log(`🔄 [${sessionId}] Reconnecting in ${backoffMs}ms (code: ${statusCode || 'unknown'})`);
+        startBot(backoffMs);
       }
     });
 
