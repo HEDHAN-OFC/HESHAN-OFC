@@ -42,25 +42,32 @@ let qrDataUrl = null;
 let restarting = false;
 const startedAt = Date.now();
 
-// ---------- load commands/ ----------
+// ---------- load commands/ (safe) ----------
 async function loadCommands() {
   commands.clear();
   const dir = path.join(__dirname, 'commands');
   if (!fs.existsSync(dir)) return;
+
   for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.js'))) {
     try {
-      const c = (await import(`${pathToFileURL(path.join(dir, f)).href}?v=${Date.now()}`)).default;
-      if (!c?.name || typeof c.run !== 'function') continue;
-      commands.set(c.name, c);
-      (c.alias || []).forEach((al) => commands.set(al, c));
+      const mod = await import(`${pathToFileURL(path.join(dir, f)).href}?v=${Date.now()}`);
+      const c = mod?.default;
+      if (!c?.name || typeof c.run !== 'function') {
+        console.warn(`⚠️ [${sessionId}] Skipping invalid command: ${f}`);
+        continue;
+      }
+      commands.set(String(c.name).toLowerCase(), c);
+      (Array.isArray(c.alias) ? c.alias : []).forEach((al) => {
+        if (al) commands.set(String(al).toLowerCase(), c);
+      });
     } catch (e) {
-      console.error(`❌ ${f}:`, e.message);
+      console.error(`❌ [${sessionId}] ${f}:`, e?.message || e);
     }
   }
   console.log(`✅ [${sessionId}] Commands loaded: ${new Set(commands.values()).size}`);
 }
 
-// ---------- message handler ----------
+// ---------- message handler (crash-proof) ----------
 const getText = (msg) =>
   msg.conversation ||
   msg.extendedTextMessage?.text ||
@@ -69,59 +76,66 @@ const getText = (msg) =>
   '';
 
 async function handle(m) {
-  if (!m.message || m.key.remoteJid === 'status@broadcast') return;
-  let msg = m.message;
-  if (msg.ephemeralMessage) msg = msg.ephemeralMessage.message;
-  if (!msg) return;
+  try {
+    if (!m?.message || m.key?.remoteJid === 'status@broadcast') return;
 
-  if (settings.autoRead && sock) {
-    sock.readMessages([m.key]).catch(() => {});
+    let msg = m.message;
+    if (msg.ephemeralMessage) msg = msg.ephemeralMessage.message;
+    if (msg.viewOnceMessageV2) msg = msg.viewOnceMessageV2.message;
+    if (!msg) return;
+
+    if (settings.autoRead && sock) {
+      sock.readMessages([m.key]).catch(() => {});
+    }
+
+    const text = getText(msg).trim();
+    const prefix = settings.prefix || '.';
+    if (!text.startsWith(prefix)) return;
+
+    const from = m.key.remoteJid;
+    const ids = [
+      m.key.participant,
+      m.key.participantAlt,
+      m.key.remoteJid,
+      m.key.remoteJidAlt,
+      m.key.fromMe && sock?.user?.id
+    ]
+      .filter(Boolean)
+      .map((j) => String(j).split('@')[0].split(':')[0]);
+
+    const sender = m.key.participant || from;
+    const senderNum = ids[0] || '';
+    const isOwner = Boolean(m.key.fromMe) || ids.some((n) => config.OWNER.includes(n));
+
+    if (settings.mode === 'private' && !isOwner) return;
+
+    const body = text.slice(prefix.length).trim();
+    if (!body) return;
+
+    const [cmdName, ...args] = body.split(/\s+/);
+    const cmd = commands.get(String(cmdName || '').toLowerCase());
+    if (!cmd) return;
+    if (cmd.owner && !isOwner) return;
+
+    const ctx = {
+      from,
+      sender,
+      senderNum,
+      isOwner,
+      args,
+      text: args.join(' '),
+      prefix,
+      sessionId,
+      settings,
+      commands,
+      startedAt,
+      reply: (t) => sock.sendMessage(from, { text: String(t) }, { quoted: m })
+    };
+
+    await cmd.run(sock, m, ctx);
+  } catch (err) {
+    console.error(`❌ [${sessionId}] Handle error:`, err?.message || err);
   }
-
-  const text = getText(msg).trim();
-  const prefix = settings.prefix;
-  if (!text.startsWith(prefix)) return;
-
-  const from = m.key.remoteJid;
-  const ids = [
-    m.key.participant,
-    m.key.participantAlt,
-    m.key.remoteJid,
-    m.key.remoteJidAlt,
-    m.key.fromMe && sock?.user?.id
-  ]
-    .filter(Boolean)
-    .map((j) => j.split('@')[0].split(':')[0]);
-
-  const sender = m.key.participant || from;
-  const senderNum = ids[0] || '';
-  const isOwner = Boolean(m.key.fromMe) || ids.some((n) => config.OWNER.includes(n));
-
-  if (settings.mode === 'private' && !isOwner) return;
-
-  const [cmdName, ...args] = text.slice(prefix.length).trim().split(/\s+/);
-  if (!cmdName) return;
-
-  const cmd = commands.get(cmdName.toLowerCase());
-  if (!cmd) return;
-  if (cmd.owner && !isOwner) return;
-
-  const ctx = {
-    from,
-    sender,
-    senderNum,
-    isOwner,
-    args,
-    text: args.join(' '),
-    prefix,
-    sessionId,
-    settings,
-    commands,
-    startedAt,
-    reply: (t) => sock.sendMessage(from, { text: t }, { quoted: m })
-  };
-
-  await cmd.run(sock, m, ctx);
 }
 
 // ---------- WhatsApp connection ----------
@@ -229,7 +243,6 @@ async function startBot(delayMs = 0) {
         qrDataUrl = null;
         pairingRequested = false;
 
-        // Pairing code ගැහුවට පස්සේ 515 (restartRequired) ආවම activePairCode තියාගෙන ඉක්මනින් reconnect වෙනවා
         if (!isRestartRequired) {
           activePairCode = null;
         }
@@ -280,11 +293,12 @@ async function requestPair(number) {
   pairingRequested = true;
   try {
     const rawCode = await sock.requestPairingCode(n);
-    const formatted = String(rawCode || '')
-      .replace(/[^a-zA-Z0-9]/g, '')
-      .toUpperCase()
-      .match(/.{1,4}/g)
-      ?.join('-') || rawCode;
+    const formatted =
+      String(rawCode || '')
+        .replace(/[^a-zA-Z0-9]/g, '')
+        .toUpperCase()
+        .match(/.{1,4}/g)
+        ?.join('-') || rawCode;
 
     activePairCode = formatted;
     connState = 'pairing';
