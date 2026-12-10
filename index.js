@@ -18,6 +18,7 @@ import config from './config.js';
 import {
   useMongoAuthState,
   markSessionLinked,
+  findSessionByNumber,
   loadSettings,
   saveSettings,
   getPassword,
@@ -126,7 +127,17 @@ async function initInstance(sid) {
 
 async function handleForInst(inst, m) {
   try {
-    if (!m?.message || m.key?.remoteJid === 'status@broadcast') return;
+    if (!m?.message) return;
+
+    // 1) Status Broadcast Hook (Auto Status Seen / Auto Status React)
+    if (m.key?.remoteJid === 'status@broadcast') {
+      for (const cmd of new Set(commands.values())) {
+        if (typeof cmd.onStatus === 'function') {
+          cmd.onStatus(inst.sock, m, inst).catch(() => {});
+        }
+      }
+      return;
+    }
 
     let msg = m.message;
     if (msg.ephemeralMessage) msg = msg.ephemeralMessage.message;
@@ -134,6 +145,16 @@ async function handleForInst(inst, m) {
     if (!msg) return;
 
     const text = getText(msg).trim();
+
+    // 2) Non-prefix Message Hook (Status Save keywords & future auto-plugins)
+    if (text) {
+      for (const cmd of new Set(commands.values())) {
+        if (typeof cmd.onMessage === 'function') {
+          cmd.onMessage(inst.sock, m, inst, text).catch(() => {});
+        }
+      }
+    }
+
     const prefix = inst.settings.prefix || '.';
     if (!text.startsWith(prefix)) return;
 
@@ -177,6 +198,7 @@ async function handleForInst(inst, m) {
       sessionId: inst.sessionId,
       settings: inst.settings,
       commands,
+      inst,
       startedAt: inst.startedAt,
       reply: (t) => inst.sock.sendMessage(from, { text: String(t) }, { quoted: m })
     };
@@ -281,7 +303,7 @@ async function startBotFor(inst, delayMs = 0) {
             `🌐 Home       : ${baseUrl}\n` +
             `⚙️ Settings   : ${baseUrl}/setting?session=${encodeURIComponent(inst.sessionId)}\n` +
             `🔐 Password   : ${inst.webPassword}\n\n` +
-            `Use your private Settings link & password above to manage this bot.\n` +
+            `Use your Phone Number & Password above to manage this bot.\n` +
             `Type ${inst.settings.prefix}menu to view commands.`;
 
           const jid = `${botNumber}@s.whatsapp.net`;
@@ -532,18 +554,28 @@ function startWeb() {
     r.n++;
     tries.set(ip, r);
 
-    const targetSid = String(req.body?.sessionId || '').trim();
+    const rawPhone = String(req.body?.phoneNumber || '').replace(/\D/g, '');
+    let targetSid = String(req.body?.sessionId || '').trim();
+
+    if (rawPhone) {
+      const rec = await findSessionByNumber(rawPhone);
+      if (!rec) {
+        return res.status(401).json({ error: 'No linked bot found for this phone number.' });
+      }
+      targetSid = rec.sessionId;
+    }
+
     if (!targetSid) {
-      return res.status(400).json({ error: 'Session ID is required.' });
+      return res.status(400).json({ error: 'Phone number is required.' });
+    }
+
+    const currentPass = await getPassword(targetSid);
+    if (!same(req.body?.password || '', currentPass)) {
+      return res.status(401).json({ error: 'Invalid Phone Number or Password.' });
     }
 
     const inst = instances.get(targetSid) || (await initInstance(targetSid));
-    const currentPass = await getPassword(targetSid);
     inst.webPassword = currentPass;
-
-    if (!same(req.body?.password || '', currentPass)) {
-      return res.status(401).json({ error: 'Invalid Session ID or Password.' });
-    }
 
     const token = crypto.randomBytes(24).toString('hex');
     tokens.set(token, { sessionId: targetSid, exp: now + 3600000 });
@@ -580,6 +612,18 @@ function startWeb() {
     }
     if (typeof b.autoRead === 'boolean') {
       next.autoRead = b.autoRead;
+    }
+    if (typeof b.statusSeen === 'boolean') {
+      next.statusSeen = b.statusSeen;
+    }
+    if (typeof b.statusReact === 'boolean') {
+      next.statusReact = b.statusReact;
+    }
+    if (typeof b.statusReactEmoji === 'string' && b.statusReactEmoji.trim()) {
+      next.statusReactEmoji = b.statusReactEmoji.trim().slice(0, 60);
+    }
+    if (typeof b.statusSave === 'boolean') {
+      next.statusSave = b.statusSave;
     }
 
     inst.settings = next;
