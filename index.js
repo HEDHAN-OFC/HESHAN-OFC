@@ -224,7 +224,7 @@ async function startBot(delayMs = 0) {
             .then((c) => console.log(`\n🔑 [${sessionId}] PAIRING CODE: ${c}\n`))
             .catch((e) => console.error(`[${sessionId}] Pairing error:`, e.message));
         } else if (!config.PAIR_NUMBER && !activePairCode) {
-          console.log(`📱 [${sessionId}] QR scan කරන්න හෝ /pair page එක පාවිච්චි කරන්න:`);
+          console.log(`📱 [${sessionId}] QR scan කරන්න හෝ / page එක පාවිච්චි කරන්න:`);
           qrcode.generate(qr, { small: true });
         }
       }
@@ -237,7 +237,6 @@ async function startBot(delayMs = 0) {
         qrDataUrl = null;
         connState = 'connected';
 
-        // Refresh password for this bot session & save creds + linked session info
         webPassword = await getPassword(sessionId);
         const botNumber = nextSock.user?.id ? nextSock.user.id.split('@')[0].split(':')[0] : '';
         await Promise.all([
@@ -247,16 +246,17 @@ async function startBot(delayMs = 0) {
 
         if (!sentConnectMsg && botNumber) {
           sentConnectMsg = true;
-          const url = config.WEB_URL || `http://localhost:${config.PORT}`;
+          const baseUrl = (config.WEB_URL || `http://localhost:${config.PORT}`).replace(/\/+$/, '');
           const caption =
             `✅ *${settings.botName} Connected!*\n\n` +
             `🆔 Session    : ${sessionId}\n` +
             `🤖 Bot Number : ${botNumber}\n` +
             `🔣 Prefix     : ${settings.prefix}\n` +
             `⚙️ Mode       : ${settings.mode}\n\n` +
-            `🌐 Web Panel  : ${url}\n` +
+            `🌐 Home       : ${baseUrl}\n` +
+            `⚙️ Settings   : ${baseUrl}/setting\n` +
             `🔐 Password   : ${webPassword}\n\n` +
-            `Settings වෙනස් කරන්න web panel එකට login වෙන්න.\n` +
+            `Settings වෙනස් කරන්න ${baseUrl}/setting වෙත යන්න.\n` +
             `Commands බලන්න: ${settings.prefix}menu`;
 
           const jid = `${botNumber}@s.whatsapp.net`;
@@ -404,8 +404,12 @@ function startWeb() {
     next();
   };
 
+  app.get('/setting', (req, res) => {
+    res.sendFile(path.join(__dirname, 'public', 'setting.html'));
+  });
+
   app.get('/pair', (req, res) => {
-    res.sendFile(path.join(__dirname, 'public', 'pair.html'));
+    res.redirect('/#pairSection');
   });
 
   app.get('/api/status', (req, res) => {
@@ -416,6 +420,7 @@ function startWeb() {
     res.json({
       state: connState,
       sessionId,
+      botName: settings.botName,
       qr: connState === 'qr' ? qrDataUrl : null,
       pairCode: activePairCode,
       botNumber
