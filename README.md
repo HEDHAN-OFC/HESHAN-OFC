@@ -1,22 +1,8 @@
-# Multi Device WhatsApp Bot
-
-## ෆයිල් ව්‍යුහය
-- `config.js` – MongoDB URL, developers, API links, default settings
-- `index.js` – Express server + web API
-- `lib/botManager.js` – bots 1000ක් දක්වා manage කරන තැන, pairing
-- `lib/mongoAuth.js` – session MongoDB එකේ save වෙන තැන
-- `lib/antidelete.js`, `lib/antiviewonce.js`, `lib/status.js` – features
-- `lib/commands.js` – commands (+ API commands, dev commands)
-- `lib/handler.js` – message handler
-- `public/index.html` (landing + dashboard + developer panel), `public/pair.html`
-
-## Run
-```
-npm install
-node index.js
-```
-## Deploy
-**Render:** GitHub එකට push → New Web Service → Env: `MONGODB_URL`, `ADMIN_KEY`, (optional) `PUBLIC_URL`
-**Heroku:** push → Config Vars: `MONGODB_URL`, `ADMIN_KEY` → deploy (Procfile ඇත)
-
-⚠️ Free plan sleep වෙනවා → UptimeRobot වලින් site URL එක 5min වරක් ping කරන්න (bots online තියන්න).
+Baileys v7 (ESM, Node >= 20)
+1) config.js -> MONGODB_URI, OWNER දාන්න
+2) npm install
+3) npm start
+4) Browser එකෙන් http://localhost:3000/pair -> QR scan හෝ Pair Code
+5) Connect වුණාම bot ගේ own chat එකට number + web link + password එයි
+Web panel: http://localhost:3000   |   Pair page: /pair
+Commands: ping alive menu sticker tts   (commands/ එකට file දැම්මාම auto load)
