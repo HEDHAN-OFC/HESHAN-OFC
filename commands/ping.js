@@ -5,19 +5,31 @@ export default {
   run: async (sock, m, ctx) => {
     const start = performance.now();
 
-    // React සහ reply එක parallel/fast විදිහට යවනවා
-    const reactPromise = sock
+    const reactTask = sock
       .sendMessage(ctx.from, { react: { text: '❄️', key: m.key } })
       .catch(() => {});
 
-    const tempMs = Math.max(1, Math.round(performance.now() - start));
-    const msgText =
-      `*𝐇𝐄𝐒𝐇𝐀𝐍 𝐎𝐅𝐂 𝐁𝐎𝐓 🚀*\n` +
-      `> *➥ꜱᴩᴇᴇᴅ ${tempMs}ᴍꜱ*`;
+    const replyTask = sock.sendMessage(
+      ctx.from,
+      {
+        text:
+          `*𝐇𝐄𝐒𝐇𝐀𝐍 𝐎𝐅𝐂 𝐁𝐎𝐓 🚀*\n` +
+          `> *➥ꜱᴩᴇᴇᴅ ᴄᴀʟᴄᴜʟᴀᴛɪɴɢ...*`
+      },
+      { quoted: m }
+    );
 
-    await Promise.all([
-      reactPromise,
-      sock.sendMessage(ctx.from, { text: msgText }, { quoted: m })
-    ]);
+    const [, sentMsg] = await Promise.all([reactTask, replyTask]);
+    const ms = Math.max(1, Math.round(performance.now() - start));
+
+    const finalText =
+      `*𝐇𝐄𝐒𝐇𝐀𝐍 𝐎𝐅𝐂 𝐁𝐎𝐓 🚀*\n` +
+      `> *➥ꜱᴩᴇᴇᴅ ${ms}ᴍꜱ*`;
+
+    if (sentMsg?.key) {
+      await sock
+        .sendMessage(ctx.from, { text: finalText, edit: sentMsg.key })
+        .catch(() => {});
+    }
   }
 };
