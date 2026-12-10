@@ -74,6 +74,16 @@ export default {
   alias: ['autostatus', 'save'],
   desc: 'Status Seen / React / Save පාලනය කරන්න',
 
+  settingsSchema: {
+    section: 'Status Automation',
+    fields: [
+      { key: 'statusSeen', label: 'Auto Status Seen', type: 'toggle', default: true },
+      { key: 'statusReact', label: 'Auto Status React', type: 'toggle', default: true },
+      { key: 'statusReactEmoji', label: 'Status React Emoji', type: 'text', default: '❄️,❤️,🔥', placeholder: 'e.g. ❄️ or ❤️,🔥' },
+      { key: 'statusSave', label: 'Auto Status Save (Keyword Reply)', type: 'toggle', default: true }
+    ]
+  },
+
   onStatus: async (sock, m, inst) => {
     try {
       const s = inst.settings || {};
@@ -136,7 +146,7 @@ export default {
       if (subLow === 'react') s.statusReact = valLow === 'on';
       if (subLow === 'save') s.statusSave = valLow === 'on';
       await saveSettings(s, inst.sessionId);
-      return ctx.reply(`✅ Status *${subLow.toUpperCase()}* → *${valLow.toUpperCase()}* (Saved to DB)`);
+      return ctx.reply(`✅ Status *${subLow.toUpperCase()}* → *${valLow.toUpperCase()}* (Saved)`);
     }
 
     if (subLow === 'emoji' && val) {
