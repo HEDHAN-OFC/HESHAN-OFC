@@ -1,71 +1,97 @@
 <!DOCTYPE html>
 <html lang="si">
 <head>
-<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Pair Your Bot</title>
-<link rel="stylesheet" href="style.css">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WA Bot - Pair</title>
+<style>
+  :root { --bg:#f4f6f8; --card:#fff; --tx:#1b1f23; --mut:#6b7280; --pri:#16a34a; --bd:#d9dee3; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0f1316; --card:#1a2025; --tx:#e8ecef; --mut:#98a2ab; --bd:#2c353c; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,sans-serif; background:var(--bg); color:var(--tx); display:flex; justify-content:center; padding:20px; }
+  .card { background:var(--card); border:1px solid var(--bd); border-radius:14px; padding:20px; width:100%; max-width:420px; text-align:center; }
+  h1 { font-size:20px; margin:0 0 6px; }
+  .sub { color:var(--mut); font-size:13px; margin-bottom:14px; }
+  .tabs { display:flex; gap:8px; margin-bottom:16px; }
+  .tabs button { flex:1; margin:0; background:transparent; color:var(--tx); border:1px solid var(--bd); }
+  .tabs button.on { background:var(--pri); color:#fff; border-color:var(--pri); }
+  input { width:100%; padding:11px; border-radius:8px; border:1px solid var(--bd); background:var(--bg); color:var(--tx); font-size:16px; text-align:center; }
+  button { width:100%; margin-top:12px; padding:11px; border:0; border-radius:8px; background:var(--pri); color:#fff; font-size:15px; cursor:pointer; }
+  #qr { width:260px; max-width:100%; background:#fff; padding:8px; border-radius:10px; }
+  #code { font-size:30px; letter-spacing:3px; font-weight:700; margin:16px 0 4px; font-family:ui-monospace,monospace; }
+  #msg { margin-top:12px; min-height:18px; font-size:14px; }
+  .hide { display:none; }
+  ol { text-align:left; color:var(--mut); font-size:13px; padding-left:18px; }
+</style>
 </head>
 <body>
-<div class="wrap">
-  <nav><a class="logo" href="index.html"><i>🤖</i> Multi Bot</a><div class="nl"><a href="index.html#dash">Dashboard</a></div></nav>
+<div class="card">
+  <h1>🤖 WhatsApp Bot Link</h1>
+  <div class="sub" id="st">Checking...</div>
 
-  <section class="hero" style="padding-top:30px">
-    <h1><span>Pair</span> Your Bot</h1>
-    <p>ඔයාගේ WhatsApp number එක දාලා pairing code එක ගන්න.</p>
-  </section>
+  <div id="main">
+    <div class="tabs">
+      <button id="tq" class="on" onclick="tab('q')">📷 QR Code</button>
+      <button id="tp" onclick="tab('p')">🔑 Pair Code</button>
+    </div>
 
-  <div class="card narrow" id="s1">
-    <label style="margin-top:0">WhatsApp Number (country code එකත් සමඟ, + නැතුව)</label>
-    <input id="num" inputmode="numeric" placeholder="94771234567">
-    <button class="btn" id="go" style="width:100%;margin-top:18px" onclick="pair()">Get Pairing Code</button>
-    <div class="msg" id="msg"></div>
+    <div id="pq">
+      <img id="qr" class="hide" alt="QR">
+      <div id="qrwait" class="sub">QR එක load වෙනවා...</div>
+      <ol>
+        <li>WhatsApp > Linked Devices</li>
+        <li>Link a device > QR scan කරන්න</li>
+      </ol>
+    </div>
+
+    <div id="pp" class="hide">
+      <input id="num" type="tel" inputmode="numeric" placeholder="94771234567 (country code එක්ක)">
+      <button onclick="getCode()">Pair Code ගන්න</button>
+      <div id="code"></div>
+      <ol>
+        <li>WhatsApp > Linked Devices</li>
+        <li>Link a device > <b>Link with phone number instead</b></li>
+        <li>උඩ code එක type කරන්න</li>
+      </ol>
+    </div>
   </div>
-
-  <div class="card narrow hide" id="s2">
-    <h3>1️⃣ Pairing Code</h3>
-    <div class="code" id="code"></div>
-    <button class="btn o sm" onclick="cp('code')">Copy Code</button>
-    <ol class="steps">
-      <li>WhatsApp → <b>Linked Devices</b></li>
-      <li><b>Link with phone number instead</b></li>
-      <li>උඩ code එක enter කරන්න</li>
-    </ol>
-    <h3 style="margin-top:22px">2️⃣ Dashboard Password</h3>
-    <div class="code" style="font-size:1.5rem;letter-spacing:3px" id="pw"></div>
-    <button class="btn o sm" onclick="cp('pw')">Copy Password</button>
-    <p style="color:var(--mu);font-size:.85rem;margin-top:10px">Connect වුණාම මේ number එකයි password එකයි WhatsApp එකටත් එනවා. Dashboard login එකට ඕන වෙනවා.</p>
-    <div class="msg ok" id="wait" style="display:block">⏳ Connect වෙනතුරු බලා ඉන්නවා...</div>
-  </div>
-
-  <div class="card narrow hide" id="s3" style="text-align:center">
-    <div style="font-size:3rem">✅</div>
-    <h3>Bot Connected!</h3>
-    <p style="color:var(--mu);margin:8px 0 18px">දැන් Dashboard එකෙන් settings වෙනස් කරගන්න පුලුවන්.</p>
-    <a class="btn" href="index.html#dash">Open Dashboard</a>
-  </div>
+  <div id="msg"></div>
 </div>
 
 <script>
-const $=id=>document.getElementById(id);let timer;
-function cp(id){navigator.clipboard.writeText($(id).textContent.replace(/-/g,id==='code'?'':'-'));}
-async function pair(){
-  const num=$('num').value.replace(/\D/g,'');const m=$('msg');m.className='msg';
-  if(num.length<9){m.className='msg err';m.textContent='නම්බර් එක වැරදියි';return}
-  $('go').disabled=true;$('go').textContent='⏳ Code එක හදනවා...';
-  try{
-    const r=await fetch('/api/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({number:num})});
-    const d=await r.json();if(!r.ok)throw new Error(d.error);
-    $('code').textContent=d.code;$('pw').textContent=d.password;
-    $('s1').classList.add('hide');$('s2').classList.remove('hide');
-    let tries=0;
-    timer=setInterval(async()=>{
-      tries++;
-      try{const s=await (await fetch('/api/status/'+num)).json();
-        if(s.connected){clearInterval(timer);$('s2').classList.add('hide');$('s3').classList.remove('hide')}}catch{}
-      if(tries>80){clearInterval(timer);$('wait').className='msg err';$('wait').textContent='⌛ Time out. නැවත try කරන්න.'}
-    },3000);
-  }catch(e){m.className='msg err';m.textContent=e.message;$('go').disabled=false;$('go').textContent='Get Pairing Code'}
+const $ = (id) => document.getElementById(id);
+const say = (t, ok = true) => { $('msg').textContent = t; $('msg').style.color = ok ? '#16a34a' : '#dc2626'; };
+
+function tab(t) {
+  $('pq').classList.toggle('hide', t !== 'q'); $('pp').classList.toggle('hide', t !== 'p');
+  $('tq').classList.toggle('on', t === 'q'); $('tp').classList.toggle('on', t === 'p');
 }
+
+async function poll() {
+  try {
+    const j = await (await fetch('/api/status')).json();
+    if (j.state === 'connected') {
+      $('main').classList.add('hide');
+      $('st').textContent = '✅ Bot connected' + (j.botNumber ? ' (' + j.botNumber + ')' : '');
+      return;
+    }
+    $('st').textContent = j.state === 'qr' ? 'Link කරන්න QR scan හෝ pair code පාවිච්චි කරන්න' : 'Bot ready වෙනවා...';
+    if (j.qr) { $('qr').src = j.qr; $('qr').classList.remove('hide'); $('qrwait').classList.add('hide'); }
+  } catch (e) { $('st').textContent = 'Server එකට connect වෙන්න බැහැ'; }
+  setTimeout(poll, 3000);
+}
+
+async function getCode() {
+  say(''); $('code').textContent = '';
+  try {
+    const r = await fetch('/api/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ number: $('num').value }) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error);
+    $('code').textContent = j.code;
+    say('මේ code එක WhatsApp එකේ type කරන්න');
+  } catch (e) { say(e.message, false); }
+}
+poll();
 </script>
 </body>
 </html>
