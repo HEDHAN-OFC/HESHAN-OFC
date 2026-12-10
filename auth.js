@@ -34,7 +34,7 @@ const serialize = (obj) => JSON.stringify(obj, BufferJSON.replacer);
 const deserialize = (str) => JSON.parse(str, BufferJSON.reviver);
 
 function genPass() {
-  return crypto.randomBytes(4).toString('hex'); // 8-char password per bot
+  return crypto.randomBytes(4).toString('hex'); // 8-char unique password per bot
 }
 
 export async function useMongoAuthState(sessionId) {
@@ -193,4 +193,55 @@ export async function regenPassword(sessionId) {
     { upsert: true }
   );
   return pass;
+}
+
+export async function listSessions(defaultSessionId) {
+  const docs = await SettingModel.find({}).sort({ updatedAt: -1 }).lean();
+  const map = new Map();
+
+  for (const d of docs) {
+    if (!d?.sessionId) continue;
+    map.set(d.sessionId, {
+      sessionId: d.sessionId,
+      botName: d.botName || 'HESHAN OFC',
+      prefix: d.prefix || '.',
+      mode: d.mode || 'public',
+      linkedNumber: d.linkedNumber || '',
+      linkedAt: d.linkedAt || null
+    });
+  }
+
+  if (defaultSessionId && !map.has(defaultSessionId)) {
+    map.set(defaultSessionId, {
+      sessionId: defaultSessionId,
+      botName: 'HESHAN OFC',
+      prefix: '.',
+      mode: 'public',
+      linkedNumber: '',
+      linkedAt: null
+    });
+  }
+
+  return Array.from(map.values());
+}
+
+export async function ensureSessionRecord(sessionId, defaults = {}) {
+  const sid = String(sessionId || '').trim();
+  if (!sid) throw new Error('Session ID අවශ්‍යයි');
+  const existing = await SettingModel.findOne({ sessionId: sid }).lean();
+  if (existing) {
+    if (!existing.webPassword) {
+      await SettingModel.updateOne({ sessionId: sid }, { $set: { webPassword: genPass() } });
+    }
+    return existing;
+  }
+  const pass = genPass();
+  return await SettingModel.create({
+    sessionId: sid,
+    botName: defaults.botName || 'HESHAN OFC',
+    prefix: defaults.prefix || '.',
+    mode: defaults.mode || 'public',
+    autoRead: Boolean(defaults.autoRead),
+    webPassword: pass
+  });
 }
