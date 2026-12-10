@@ -1,50 +1,82 @@
-// ============ AUTH + SETTINGS (Multi-Instance MongoDB) ============
-import crypto from 'crypto';
+// ============ AUTH & SESSION (ESM, MongoDB Multi-Instance) ============
 import mongoose from 'mongoose';
-import { proto, initAuthCreds, BufferJSON } from 'baileys';
+import crypto from 'crypto';
+import { initAuthCreds, BufferJSON, proto } from 'baileys';
 
-const Auth =
-  mongoose.models.Auth ||
-  mongoose.model(
-    'Auth',
-    new mongoose.Schema({ _id: String, data: String }, { versionKey: false })
-  );
+const authSchema = new mongoose.Schema(
+  {
+    sessionId: { type: String, required: true, index: true },
+    key: { type: String, required: true },
+    data: { type: String, required: true }
+  },
+  { timestamps: true }
+);
+authSchema.index({ sessionId: 1, key: 1 }, { unique: true });
 
-const Setting =
-  mongoose.models.Setting ||
-  mongoose.model(
-    'Setting',
-    new mongoose.Schema(
-      { _id: String, value: mongoose.Schema.Types.Mixed },
-      { versionKey: false }
-    )
-  );
+const settingSchema = new mongoose.Schema(
+  {
+    sessionId: { type: String, required: true, unique: true, index: true },
+    botName: { type: String, default: 'HESHAN OFC' },
+    prefix: { type: String, default: '.' },
+    mode: { type: String, default: 'public' },
+    autoRead: { type: Boolean, default: false },
+    webPassword: { type: String, default: '' },
+    linkedNumber: { type: String, default: '' },
+    linkedAt: { type: Date, default: null }
+  },
+  { timestamps: true }
+);
 
-const keyFor = (sessionId, name) => `${sessionId}::${name}`;
+const AuthModel = mongoose.models.WaAuth || mongoose.model('WaAuth', authSchema);
+const SettingModel = mongoose.models.WaSetting || mongoose.model('WaSetting', settingSchema);
 
-// ---------- WhatsApp session -> MongoDB ----------
-async function useMongoAuthState(sessionId = 'bot_default') {
-  const read = async (k) => {
-    const d = await Auth.findById(keyFor(sessionId, k)).lean();
-    return d ? JSON.parse(d.data, BufferJSON.reviver) : null;
+const serialize = (obj) => JSON.stringify(obj, BufferJSON.replacer);
+const deserialize = (str) => JSON.parse(str, BufferJSON.reviver);
+
+function genPass() {
+  return crypto.randomBytes(4).toString('hex'); // 8-char password per bot
+}
+
+export async function useMongoAuthState(sessionId) {
+  const sid = String(sessionId || 'bot_default');
+  const credsDoc = await AuthModel.findOne({ sessionId: sid, key: 'creds' }).lean();
+  const creds = credsDoc ? deserialize(credsDoc.data) : initAuthCreds();
+
+  // Memory cache for ultra-fast key reads/writes
+  const keyCache = new Map();
+
+  const readData = async (key) => {
+    const k = String(key);
+    if (keyCache.has(k)) return keyCache.get(k);
+    const doc = await AuthModel.findOne({ sessionId: sid, key: k }).lean();
+    const val = doc ? deserialize(doc.data) : null;
+    if (val !== null) keyCache.set(k, val);
+    return val;
   };
 
-  const write = (k, v) =>
-    Auth.updateOne(
-      { _id: keyFor(sessionId, k) },
-      { $set: { data: JSON.stringify(v, BufferJSON.replacer) } },
+  const writeData = async (key, val) => {
+    const k = String(key);
+    keyCache.set(k, val);
+    await AuthModel.updateOne(
+      { sessionId: sid, key: k },
+      { $set: { sessionId: sid, key: k, data: serialize(val) } },
       { upsert: true }
     );
+  };
 
-  const remove = (k) => Auth.deleteOne({ _id: keyFor(sessionId, k) });
+  const removeData = async (key) => {
+    const k = String(key);
+    keyCache.delete(k);
+    await AuthModel.deleteOne({ sessionId: sid, key: k });
+  };
 
-  const creds = (await read('creds')) || initAuthCreds();
+  const saveCreds = async () => {
+    await writeData('creds', creds);
+  };
 
-  // creds.update එක concurrent වෙලාවට order එක රැකගෙන save කිරීම
-  let saveQueue = Promise.resolve();
-  const saveCreds = () => {
-    saveQueue = saveQueue.then(() => write('creds', creds)).catch(() => {});
-    return saveQueue;
+  const clear = async () => {
+    keyCache.clear();
+    await AuthModel.deleteMany({ sessionId: sid });
   };
 
   return {
@@ -54,75 +86,111 @@ async function useMongoAuthState(sessionId = 'bot_default') {
         get: async (type, ids) => {
           const out = {};
           await Promise.all(
-            ids.map(async (i) => {
-              let v = await read(`${type}-${i}`);
-              if (type === 'app-state-sync-key' && v) {
-                v = proto.Message.AppStateSyncKeyData.fromObject(v);
+            (ids || []).map(async (id) => {
+              const raw = await readData(`${type}-${id}`);
+              if (type === 'app-state-sync-key' && raw) {
+                out[id] = proto.Message.AppStateSyncKeyData.fromObject(raw);
+              } else {
+                out[id] = raw || null;
               }
-              out[i] = v;
             })
           );
           return out;
         },
         set: async (data) => {
-          const jobs = [];
-          for (const cat in data) {
-            for (const i in data[cat]) {
-              const v = data[cat][i];
-              jobs.push(v ? write(`${cat}-${i}`, v) : remove(`${cat}-${i}`));
+          const tasks = [];
+          for (const category of Object.keys(data || {})) {
+            const entries = data[category] || {};
+            for (const id of Object.keys(entries)) {
+              const val = entries[id];
+              const k = `${category}-${id}`;
+              if (val) tasks.push(writeData(k, val));
+              else tasks.push(removeData(k));
             }
           }
-          await Promise.all(jobs);
+          await Promise.all(tasks);
         }
       }
     },
     saveCreds,
-    clear: async () => {
-      await Auth.deleteMany({ _id: new RegExp(`^${escapeRegExp(sessionId)}::`) });
-    }
+    clear
   };
 }
 
-function escapeRegExp(str) {
-  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-// ---------- Per-Session Settings ----------
-async function loadSettings(defaults, sessionId = 'bot_default') {
-  const d = await Setting.findById(keyFor(sessionId, 'settings')).lean();
-  return { ...defaults, ...(d ? d.value : {}) };
-}
-
-const saveSettings = (v, sessionId = 'bot_default') =>
-  Setting.updateOne(
-    { _id: keyFor(sessionId, 'settings') },
-    { $set: { value: v } },
+export async function markSessionLinked(sessionId, botNumber = '') {
+  const sid = String(sessionId || 'bot_default');
+  await SettingModel.updateOne(
+    { sessionId: sid },
+    {
+      $set: {
+        sessionId: sid,
+        linkedNumber: String(botNumber || ''),
+        linkedAt: new Date()
+      }
+    },
     { upsert: true }
   );
-
-// ---------- Per-Session Web Password ----------
-const newPass = () => crypto.randomBytes(4).toString('hex');
-
-async function getPassword(sessionId = 'bot_default') {
-  const docId = keyFor(sessionId, 'password');
-  const d = await Setting.findById(docId).lean();
-  if (d?.value) return d.value;
-  const p = newPass();
-  await Setting.updateOne({ _id: docId }, { $set: { value: p } }, { upsert: true });
-  return p;
 }
 
-async function regenPassword(sessionId = 'bot_default') {
-  const docId = keyFor(sessionId, 'password');
-  const p = newPass();
-  await Setting.updateOne({ _id: docId }, { $set: { value: p } }, { upsert: true });
-  return p;
+export async function loadSettings(defaults, sessionId) {
+  const sid = String(sessionId || 'bot_default');
+  const doc = await SettingModel.findOne({ sessionId: sid }).lean();
+  const pass = doc?.webPassword || genPass();
+
+  if (!doc) {
+    await SettingModel.create({
+      sessionId: sid,
+      ...defaults,
+      webPassword: pass
+    });
+  } else if (!doc.webPassword) {
+    await SettingModel.updateOne({ sessionId: sid }, { $set: { webPassword: pass } });
+  }
+
+  return {
+    botName: doc?.botName || defaults.botName || 'HESHAN OFC',
+    prefix: doc?.prefix || defaults.prefix || '.',
+    mode: doc?.mode === 'private' ? 'private' : 'public',
+    autoRead: typeof doc?.autoRead === 'boolean' ? doc.autoRead : Boolean(defaults.autoRead)
+  };
 }
 
-export {
-  useMongoAuthState,
-  loadSettings,
-  saveSettings,
-  getPassword,
-  regenPassword
-};
+export async function saveSettings(nextSettings, sessionId) {
+  const sid = String(sessionId || 'bot_default');
+  await SettingModel.updateOne(
+    { sessionId: sid },
+    {
+      $set: {
+        botName: nextSettings.botName,
+        prefix: nextSettings.prefix,
+        mode: nextSettings.mode,
+        autoRead: Boolean(nextSettings.autoRead)
+      }
+    },
+    { upsert: true }
+  );
+}
+
+export async function getPassword(sessionId) {
+  const sid = String(sessionId || 'bot_default');
+  const doc = await SettingModel.findOne({ sessionId: sid }).lean();
+  if (doc?.webPassword) return doc.webPassword;
+  const pass = genPass();
+  await SettingModel.updateOne(
+    { sessionId: sid },
+    { $set: { sessionId: sid, webPassword: pass } },
+    { upsert: true }
+  );
+  return pass;
+}
+
+export async function regenPassword(sessionId) {
+  const sid = String(sessionId || 'bot_default');
+  const pass = genPass();
+  await SettingModel.updateOne(
+    { sessionId: sid },
+    { $set: { sessionId: sid, webPassword: pass } },
+    { upsert: true }
+  );
+  return pass;
+}
