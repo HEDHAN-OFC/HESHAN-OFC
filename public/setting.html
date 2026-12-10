@@ -11,7 +11,7 @@
 body{min-height:100vh;font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--tx);display:flex;align-items:center;justify-content:center;padding:24px 16px;position:relative;overflow-x:hidden}
 body::before{content:'';position:fixed;inset:0;background:radial-gradient(ellipse 75% 50% at 50% -10%,rgba(225,29,72,.2),transparent 65%),linear-gradient(rgba(255,255,255,.02) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.02) 1px,transparent 1px);background-size:100% 100%,42px 42px,42px 42px;pointer-events:none;z-index:0}
 #snow{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:99}
-.card{position:relative;z-index:1;width:100%;max-width:470px;background:rgba(12,12,16,.9);backdrop-filter:blur(16px);border:1px solid var(--bd);border-radius:18px;padding:24px;box-shadow:0 24px 60px rgba(0,0,0,.55);animation:fadeUp .35s ease}
+.card{position:relative;z-index:1;width:100%;max-width:480px;background:rgba(12,12,16,.9);backdrop-filter:blur(16px);border:1px solid var(--bd);border-radius:18px;padding:24px;box-shadow:0 24px 60px rgba(0,0,0,.55);animation:fadeUp .35s ease}
 @keyframes fadeUp{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
 .head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:20px;padding-bottom:14px;border-bottom:1px solid var(--bd)}
 .brand{display:flex;align-items:center;gap:10px}
@@ -25,7 +25,7 @@ h1{font-size:17px;font-weight:700;letter-spacing:-.2px}
 .stat{background:var(--surface2);border:1px solid var(--bd);border-radius:12px;padding:12px}
 .stat-k{font-size:11px;text-transform:uppercase;letter-spacing:.6px;color:var(--mut);font-weight:600}
 .stat-v{font-size:14px;font-weight:700;margin-top:4px;font-family:'JetBrains Mono',monospace}
-.sec{font-size:11px;text-transform:uppercase;letter-spacing:.8px;color:#fb7185;font-weight:700;margin:18px 0 6px}
+.sec{font-size:11px;text-transform:uppercase;letter-spacing:.8px;color:#fb7185;font-weight:700;margin:20px 0 6px}
 label{display:block;font-size:12.5px;color:var(--mut);margin:12px 0 6px;font-weight:500}
 input[type=text],input[type=tel],input[type=password],select{width:100%;padding:11px 13px;border-radius:11px;border:1px solid var(--bd);background:var(--bg);color:var(--tx);font-size:13.5px;font-family:inherit;outline:none;transition:border-color .2s,box-shadow .2s}
 input:focus,select:focus{border-color:var(--pri);box-shadow:0 0 0 3px rgba(225,29,72,.15)}
@@ -36,12 +36,12 @@ input:focus,select:focus{border-color:var(--pri);box-shadow:0 0 0 3px rgba(225,2
 .sl::before{content:'';position:absolute;height:18px;width:18px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.25s cubic-bezier(.22,1,.36,1)}
 .sw input:checked+.sl{background:var(--pri)}
 .sw input:checked+.sl::before{transform:translateX(18px)}
-.btn{position:relative;overflow:hidden;width:100%;margin-top:14px;padding:11px 14px;border:0;border-radius:11px;background:linear-gradient(135deg,#f43f5e,var(--pri),var(--pri2));color:#fff;font-size:13.5px;font-weight:600;font-family:inherit;cursor:pointer;transition:transform .18s,box-shadow .2s}
+.btn{position:relative;overflow:hidden;width:100%;margin-top:16px;padding:11px 14px;border:0;border-radius:11px;background:linear-gradient(135deg,#f43f5e,var(--pri),var(--pri2));color:#fff;font-size:13.5px;font-weight:600;font-family:inherit;cursor:pointer;transition:transform .18s,box-shadow .2s}
 .btn::after{content:'';position:absolute;inset:0;background:linear-gradient(110deg,transparent 25%,rgba(255,255,255,.24) 50%,transparent 75%);transform:translateX(-120%);transition:transform .55s ease}
 .btn:hover::after{transform:translateX(120%)}
 .btn:hover{transform:translateY(-1.5px);box-shadow:0 10px 25px rgba(225,29,72,.38)}
 .btn:active{transform:scale(.98)}
-.btn.alt{background:var(--surface2);color:var(--tx);border:1px solid var(--bd);box-shadow:none}
+.btn.alt{background:var(--surface2);color:var(--tx);border:1px solid var(--bd);box-shadow:none;margin-top:10px}
 .btn.alt:hover{border-color:var(--bd2);background:#1b1b24;box-shadow:none}
 .grid-2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 #msg{margin-top:14px;min-height:18px;font-size:12.5px;text-align:center}
@@ -80,39 +80,20 @@ input:focus,select:focus{border-color:var(--pri);box-shadow:0 0 0 3px rgba(225,2
     <div class="sec">General</div>
     <label>Bot Display Name</label>
     <input type="text" id="botName" maxlength="30">
-
     <label>Command Prefix</label>
     <input type="text" id="prefix" maxlength="3">
-
     <label>Access Mode</label>
     <select id="mode">
       <option value="public">Public (Everyone)</option>
       <option value="private">Private (Owner Only)</option>
     </select>
-
     <div class="toggle">
       <span>Auto-Read Messages</span>
       <label class="sw" style="margin:0"><input type="checkbox" id="autoRead"><span class="sl"></span></label>
     </div>
 
-    <div class="sec">Status Automation</div>
-    <div class="toggle">
-      <span>Auto Status Seen</span>
-      <label class="sw" style="margin:0"><input type="checkbox" id="statusSeen"><span class="sl"></span></label>
-    </div>
-
-    <div class="toggle">
-      <span>Auto Status React</span>
-      <label class="sw" style="margin:0"><input type="checkbox" id="statusReact"><span class="sl"></span></label>
-    </div>
-
-    <label>Status React Emoji (single or comma-separated)</label>
-    <input type="text" id="statusReactEmoji" maxlength="60" placeholder="e.g. ❄️ or ❤️,🔥,❄️">
-
-    <div class="toggle">
-      <span>Auto Status Save (Keyword Reply)</span>
-      <label class="sw" style="margin:0"><input type="checkbox" id="statusSave"><span class="sl"></span></label>
-    </div>
+    <!-- All plugin settings auto-render here -->
+    <div id="dynSections"></div>
 
     <button class="btn" onclick="save()">Save Configuration</button>
     <div class="grid-2">
@@ -126,7 +107,7 @@ input:focus,select:focus{border-color:var(--pri);box-shadow:0 0 0 3px rgba(225,2
 
 <script>
 const $=id=>document.getElementById(id),urlSid=new URLSearchParams(location.search).get('session')||'';
-let token=sessionStorage.getItem('bot_tok')||'';
+let token=sessionStorage.getItem('bot_tok')||'',activeSchemas=[];
 if(urlSid)$('phoneWrap').classList.add('hide');
 
 function say(t,err=false){$('msg').textContent=t||'';$('msg').style.color=err?'#ef4444':'#10b981'}
@@ -135,6 +116,26 @@ function fmtUp(s){const h=Math.floor(s/3600),m=Math.floor((s%3600)/60);return h>
 async function api(url,body){
   const r=await fetch(url,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','x-token':token},body:body?JSON.stringify(body):undefined});
   const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||'Request failed');return j;
+}
+
+function renderDynamic(schemas,settings){
+  activeSchemas=Array.isArray(schemas)?schemas:[];
+  const wrap=$('dynSections');
+  wrap.innerHTML=activeSchemas.map(s=>{
+    const fields=(s.fields||[]).map(f=>{
+      const val=settings[f.key]!==undefined?settings[f.key]:f.default;
+      const id='dyn_'+f.key;
+      if(f.type==='toggle'){
+        return `<div class="toggle"><span>${f.label}</span><label class="sw" style="margin:0"><input type="checkbox" id="${id}" ${val?'checked':''}><span class="sl"></span></label></div>`;
+      }
+      if(f.type==='select'){
+        const opts=(f.options||[]).map(o=>`<option value="${o.value}" ${val===o.value?'selected':''}>${o.label}</option>`).join('');
+        return `<label>${f.label}</label><select id="${id}">${opts}</select>`;
+      }
+      return `<label>${f.label}</label><input type="text" id="${id}" maxlength="${f.max||80}" placeholder="${f.placeholder||''}" value="${String(val||'').replace(/"/g,'&quot;')}">`;
+    }).join('');
+    return `<div class="sec">${s.section}</div>${fields}`;
+  }).join('');
 }
 
 async function login(){
@@ -152,26 +153,27 @@ async function load(){
     $('login').classList.add('hide');$('panel').classList.remove('hide');
     $('botName').value=j.settings.botName;$('prefix').value=j.settings.prefix;$('mode').value=j.settings.mode;
     $('autoRead').checked=Boolean(j.settings.autoRead);
-    $('statusSeen').checked=j.settings.statusSeen!==false;
-    $('statusReact').checked=j.settings.statusReact!==false;
-    $('statusReactEmoji').value=j.settings.statusReactEmoji||'❄️';
-    $('statusSave').checked=j.settings.statusSave!==false;
     $('botNum').textContent=j.botNumber||'Linked';$('uptime').textContent=fmtUp(j.uptime||0);
+    renderDynamic(j.schemas||[],j.settings||{});
   }catch{logout()}
 }
 
 async function save(){
   try{
-    await api('/api/settings',{
+    const payload={
       botName:$('botName').value,
       prefix:$('prefix').value,
       mode:$('mode').value,
-      autoRead:$('autoRead').checked,
-      statusSeen:$('statusSeen').checked,
-      statusReact:$('statusReact').checked,
-      statusReactEmoji:$('statusReactEmoji').value,
-      statusSave:$('statusSave').checked
-    });
+      autoRead:$('autoRead').checked
+    };
+    for(const s of activeSchemas){
+      for(const f of s.fields||[]){
+        const el=$('dyn_'+f.key);
+        if(!el)continue;
+        payload[f.key]=f.type==='toggle'?el.checked:el.value;
+      }
+    }
+    await api('/api/settings',payload);
     say('Saved to database! Settings will persist across restarts.');
   }catch(e){say(e.message,true)}
 }
