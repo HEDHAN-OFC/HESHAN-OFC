@@ -1,4 +1,4 @@
-// ============ MAIN (ESM, Baileys v7 - Unlimited Multi-Bot Fast & Safe) ============
+// ============ MAIN (ESM, Baileys v7 - Unlimited Multi-Bot Privacy-Hardened) ============
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
@@ -281,8 +281,8 @@ async function startBotFor(inst, delayMs = 0) {
             `🌐 Home       : ${baseUrl}\n` +
             `⚙️ Settings   : ${baseUrl}/setting?session=${encodeURIComponent(inst.sessionId)}\n` +
             `🔐 Password   : ${inst.webPassword}\n\n` +
-            `Settings වෙනස් කරන්න web panel එකට login වෙන්න.\n` +
-            `Commands බලන්න: ${inst.settings.prefix}menu`;
+            `Use your private Settings link & password above to manage this bot.\n` +
+            `Type ${inst.settings.prefix}menu to view commands.`;
 
           const jid = `${botNumber}@s.whatsapp.net`;
           if (logoBuffer) {
@@ -360,15 +360,15 @@ async function startBotFor(inst, delayMs = 0) {
 
 async function requestPairFor(inst, number) {
   if (!inst?.sock || inst.connState === 'connected' || inst.sock.authState?.creds?.registered) {
-    throw new Error('මේ Session එක දැනටමත් connect වෙලා තියෙන්නේ. අලුත් Session ID එකක් සාදා link කරන්න.');
+    throw new Error('This session is already connected.');
   }
   if (inst.connState === 'starting') {
-    throw new Error('Bot socket එක ready වෙනවා... තත්පර 2-3කින් නැවත try කරන්න');
+    throw new Error('Socket is initializing... Please try again in 2-3 seconds.');
   }
 
   const n = String(number || '').replace(/\D/g, '');
   if (n.length < 9 || n.length > 15) {
-    throw new Error('Number එක වැරදියි (country code එක්ක, උදා: 94771234567)');
+    throw new Error('Invalid phone number (include country code, e.g. 94771234567).');
   }
 
   inst.pairingRequested = true;
@@ -387,7 +387,7 @@ async function requestPairFor(inst, number) {
   } catch (e) {
     inst.pairingRequested = false;
     inst.activePairCode = null;
-    throw new Error(e?.message || 'Pairing code ගන්න බැරි වුණා, නැවත try කරන්න');
+    throw new Error(e?.message || 'Unable to generate pairing code. Please try again.');
   }
 }
 
@@ -403,7 +403,7 @@ async function resetSessionForInst(inst) {
   startBotFor(inst, 400);
 }
 
-// ---------- Web panel ----------
+// ---------- Web panel (Privacy-Hardened) ----------
 function startWeb() {
   const app = express();
   app.use(express.json({ limit: '16kb' }));
@@ -437,47 +437,38 @@ function startWeb() {
     res.redirect('/#pairSection');
   });
 
-  app.get('/api/status', async (req, res) => {
-    const targetSid = String(req.query.session || defaultSessionId).trim();
-    const inst = instances.get(targetSid) || (await initInstance(targetSid));
-
-    const botNumber =
-      inst.connState === 'connected' && inst.sock?.user
-        ? inst.sock.user.id.split('@')[0].split(':')[0]
-        : null;
-
-    const allSessions = await listSessions(defaultSessionId).catch(() => []);
-    const mergedSessions = allSessions.map((s) => {
-      const live = instances.get(s.sessionId);
-      return {
-        ...s,
-        state: live?.connState || (s.linkedNumber ? 'saved' : 'ready'),
-        liveNumber: live?.sock?.user?.id
-          ? live.sock.user.id.split('@')[0].split(':')[0]
-          : s.linkedNumber || ''
-      };
+  // Public stats ONLY (never leaks phone numbers or session IDs)
+  app.get('/api/public-stats', async (req, res) => {
+    let activeBots = 0;
+    for (const inst of instances.values()) {
+      if (inst.connState === 'connected') activeBots++;
+    }
+    const all = await listSessions(defaultSessionId).catch(() => []);
+    const linkedCount = all.filter((s) => s.linkedNumber).length;
+    res.json({
+      activeBots: Math.max(activeBots, linkedCount),
+      status: 'operational',
+      uptime: Math.floor(process.uptime())
     });
+  });
 
+  // Private status for caller's own pairing session only
+  app.get('/api/status', async (req, res) => {
+    const targetSid = String(req.query.session || '').trim();
+    if (!targetSid || !instances.has(targetSid)) {
+      return res.json({ state: 'idle' });
+    }
+    const inst = instances.get(targetSid);
     res.json({
       state: inst.connState,
-      sessionId: inst.sessionId,
-      botName: inst.settings.botName,
       qr: inst.connState === 'qr' ? inst.qrDataUrl : null,
-      pairCode: inst.activePairCode,
-      botNumber,
-      sessions: mergedSessions
+      pairCode: inst.connState === 'connected' ? null : inst.activePairCode
     });
   });
 
   app.post('/api/create-session', async (req, res) => {
     try {
-      const rawName = String(req.body?.sessionId || '')
-        .trim()
-        .replace(/[^a-zA-Z0-9_-]/g, '-');
-      const newSid = rawName || `bot-${Date.now().toString(36)}`;
-      if (instances.has(newSid) && instances.get(newSid).connState === 'connected') {
-        return res.status(400).json({ error: 'මේ Session ID එක දැනටමත් connected! වෙන නමක් දෙන්න.' });
-      }
+      const newSid = `bot-${crypto.randomBytes(4).toString('hex')}`;
       await initInstance(newSid);
       res.json({ ok: true, sessionId: newSid });
     } catch (e) {
@@ -494,16 +485,19 @@ function startWeb() {
       r.reset = now + 600000;
     }
     if (r.n >= 20) {
-      return res.status(429).json({ error: 'Too many attempts. ටික වෙලාවකින් try කරන්න.' });
+      return res.status(429).json({ error: 'Too many attempts. Please try again later.' });
     }
     r.n++;
     pairTries.set(ip, r);
 
     try {
-      const targetSid = String(req.body?.sessionId || defaultSessionId).trim();
-      const inst = instances.get(targetSid) || (await initInstance(targetSid));
+      const targetSid = String(req.body?.sessionId || '').trim();
+      if (!targetSid || !instances.has(targetSid)) {
+        return res.status(400).json({ error: 'Invalid pairing session. Please click Pair Device again.' });
+      }
+      const inst = instances.get(targetSid);
       const code = await requestPairFor(inst, req.body?.number);
-      res.json({ code, state: inst.connState, sessionId: inst.sessionId });
+      res.json({ code, state: inst.connState });
     } catch (e) {
       res.status(400).json({ error: e.message });
     }
@@ -511,14 +505,14 @@ function startWeb() {
 
   app.post('/api/reset-pair', async (req, res) => {
     try {
-      const targetSid = String(req.body?.sessionId || defaultSessionId).trim();
-      const inst = instances.get(targetSid) || (await initInstance(targetSid));
+      const targetSid = String(req.body?.sessionId || '').trim();
+      const inst = instances.get(targetSid);
+      if (!inst) return res.status(400).json({ error: 'Session not found.' });
+      if (inst.connState === 'connected') {
+        return res.status(403).json({ error: 'Cannot reset an active connected bot.' });
+      }
       await resetSessionForInst(inst);
-      res.json({
-        ok: true,
-        sessionId: inst.sessionId,
-        message: 'Session reset කළා. අලුත් QR / Pair code ready වෙනවා...'
-      });
+      res.json({ ok: true, message: 'Session refreshed. Generating new QR / Pair Code...' });
     } catch (e) {
       res.status(500).json({ error: e.message });
     }
@@ -533,18 +527,22 @@ function startWeb() {
       r.reset = now + 600000;
     }
     if (r.n >= 12) {
-      return res.status(429).json({ error: 'Too many attempts. පස්සේ try කරන්න.' });
+      return res.status(429).json({ error: 'Too many attempts. Please wait.' });
     }
     r.n++;
     tries.set(ip, r);
 
-    const targetSid = String(req.body?.sessionId || defaultSessionId).trim();
+    const targetSid = String(req.body?.sessionId || '').trim();
+    if (!targetSid) {
+      return res.status(400).json({ error: 'Session ID is required.' });
+    }
+
     const inst = instances.get(targetSid) || (await initInstance(targetSid));
     const currentPass = await getPassword(targetSid);
     inst.webPassword = currentPass;
 
     if (!same(req.body?.password || '', currentPass)) {
-      return res.status(401).json({ error: 'Password වැරදියි' });
+      return res.status(401).json({ error: 'Invalid Session ID or Password.' });
     }
 
     const token = crypto.randomBytes(24).toString('hex');
@@ -553,7 +551,7 @@ function startWeb() {
   });
 
   app.get('/api/settings', auth, async (req, res) => {
-    const targetSid = req.authSessionId || defaultSessionId;
+    const targetSid = req.authSessionId;
     const inst = instances.get(targetSid) || (await initInstance(targetSid));
     const botNumber = inst.sock?.user ? inst.sock.user.id.split('@')[0].split(':')[0] : null;
     res.json({
@@ -566,7 +564,7 @@ function startWeb() {
   });
 
   app.post('/api/settings', auth, async (req, res) => {
-    const targetSid = req.authSessionId || defaultSessionId;
+    const targetSid = req.authSessionId;
     const inst = instances.get(targetSid) || (await initInstance(targetSid));
     const b = req.body || {};
     const next = { ...inst.settings };
@@ -590,7 +588,7 @@ function startWeb() {
   });
 
   app.post('/api/password', auth, async (req, res) => {
-    const targetSid = req.authSessionId || defaultSessionId;
+    const targetSid = req.authSessionId;
     const inst = instances.get(targetSid) || (await initInstance(targetSid));
     inst.webPassword = await regenPassword(inst.sessionId);
 
@@ -606,7 +604,7 @@ function startWeb() {
         })
         .catch(() => {});
     }
-    res.json({ ok: true, message: 'අලුත් password එක WhatsApp එකට යැව්වා' });
+    res.json({ ok: true, message: 'New password sent to your WhatsApp.' });
   });
 
   app.listen(config.PORT, () => {
