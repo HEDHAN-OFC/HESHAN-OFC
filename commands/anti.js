@@ -1,7 +1,7 @@
 import { downloadContentFromMessage } from 'baileys';
 import { saveSettings } from '../auth.js';
 
-const MAX_CACHE = 300;
+const MAX_CACHE = 400;
 
 function getCache(inst) {
   if (!inst._msgCache) inst._msgCache = new Map();
@@ -11,6 +11,8 @@ function getCache(inst) {
 function cacheMessage(inst, m) {
   const id = m?.key?.id;
   if (!id || !m?.message) return;
+  if (m.message.protocolMessage) return;
+
   const cache = getCache(inst);
   cache.set(id, {
     key: m.key,
@@ -18,6 +20,7 @@ function cacheMessage(inst, m) {
     pushName: m.pushName || '',
     ts: Date.now()
   });
+
   if (cache.size > MAX_CACHE) {
     const oldest = cache.keys().next().value;
     cache.delete(oldest);
@@ -131,8 +134,8 @@ export default {
   settingsSchema: {
     section: 'Anti-Delete & View-Once',
     fields: [
-      { key: 'antiDelete', label: 'Anti-Delete Messages', type: 'toggle', default: false },
-      { key: 'antiViewOnce', label: 'Auto Anti-View-Once', type: 'toggle', default: false },
+      { key: 'antiDelete', label: 'Anti-Delete Messages', type: 'toggle', default: true },
+      { key: 'antiViewOnce', label: 'Auto Anti-View-Once', type: 'toggle', default: true },
       {
         key: 'antiTarget',
         label: 'Recovered Message Destination',
@@ -163,16 +166,20 @@ export default {
       const from = m.key.remoteJid;
       const s = inst.settings || {};
 
-      const protoMsg = m.message?.protocolMessage;
-      if (protoMsg && protoMsg.type === 0) {
-        if (!s.antiDelete || m.key.fromMe) return;
+      // Unwrap ephemeral if needed before checking protocolMessage
+      const inner = m.message?.ephemeralMessage?.message || m.message;
+      const protoMsg = inner?.protocolMessage;
+
+      // 1) Handle Deleted Message (REVOKE = 0 or 'REVOKE')
+      if (protoMsg && (protoMsg.type === 0 || protoMsg.type === 'REVOKE')) {
+        if (s.antiDelete === false) return;
         if (!allowScope(s.antiScope || 'all', from)) return;
 
         const targetId = protoMsg.key?.id;
         const cached = targetId ? getCache(inst).get(targetId) : null;
         if (!cached) return;
 
-        const senderJid = m.key.participant || from;
+        const senderJid = m.key.participant || protoMsg.key?.participant || from;
         const senderNum = String(senderJid).split('@')[0].split(':')[0];
         const destJid = resolveTargetJid(sock, s.antiTarget || 'inbox', from);
         const header =
@@ -184,11 +191,11 @@ export default {
         return;
       }
 
-      if (!m.key.fromMe) {
-        cacheMessage(inst, m);
-      }
+      // 2) Cache incoming messages (including own messages so self-testing works too)
+      cacheMessage(inst, m);
 
-      if (s.antiViewOnce && !m.key.fromMe && isViewOnceMsg(m.message)) {
+      // 3) Auto Anti-View-Once
+      if (s.antiViewOnce !== false && !m.key.fromMe && isViewOnceMsg(m.message)) {
         if (!allowScope(s.antiScope || 'all', from)) return;
 
         const senderJid = m.key.participant || from;
@@ -201,7 +208,9 @@ export default {
 
         await forwardRecovered(sock, destJid, m.message, header, destJid === from ? m : null);
       }
-    } catch {}
+    } catch (e) {
+      console.error(`[${inst.sessionId}] anti error:`, e?.message || e);
+    }
   },
 
   run: async (sock, m, ctx) => {
@@ -247,8 +256,8 @@ export default {
 
     await ctx.reply(
       `*🛡️ ANTI-DELETE & VIEW-ONCE*\n\n` +
-      `🗑️ Anti-Delete    : ${s.antiDelete ? 'ON ✅' : 'OFF ❌'}\n` +
-      `👁️ Anti-View-Once : ${s.antiViewOnce ? 'ON ✅' : 'OFF ❌'}\n` +
+      `🗑️ Anti-Delete    : ${s.antiDelete !== false ? 'ON ✅' : 'OFF ❌'}\n` +
+      `👁️ Anti-View-Once : ${s.antiViewOnce !== false ? 'ON ✅' : 'OFF ❌'}\n` +
       `📨 Send To        : ${(s.antiTarget || 'inbox').toUpperCase()}\n` +
       `📂 Chat Scope     : ${(s.antiScope || 'all').toUpperCase()}\n\n` +
       `*Commands:*\n` +
