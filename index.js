@@ -1,4 +1,4 @@
-// ============ MAIN (ESM, Baileys v7 - Unlimited Multi-Bot Privacy-Hardened) ============
+// ============ MAIN (ESM, Baileys v7 - Auto-Plugin Multi-Bot) ============
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
@@ -32,7 +32,7 @@ const logger = pino({ level: 'silent' });
 const defaultSessionId = String(config.SESSION_ID || 'heshan-ofc-main').trim();
 
 const commands = new Map();
-const instances = new Map(); // sessionId -> isolated bot instance
+const instances = new Map();
 let cachedVersion = null;
 
 // Preload logo buffer once at startup
@@ -52,7 +52,7 @@ function loadLogoBuffer() {
 }
 const logoBuffer = loadLogoBuffer();
 
-// ---------- load commands/ (fast & safe) ----------
+// ---------- load commands/ & plugin schemas ----------
 async function loadCommands() {
   commands.clear();
   const dir = path.join(__dirname, 'commands');
@@ -78,6 +78,26 @@ async function loadCommands() {
   console.log(`✅ Commands loaded: ${new Set(commands.values()).size}`);
 }
 
+function getPluginSchemas() {
+  const schemas = [];
+  for (const cmd of new Set(commands.values())) {
+    if (cmd?.settingsSchema?.section && Array.isArray(cmd.settingsSchema.fields)) {
+      schemas.push(cmd.settingsSchema);
+    }
+  }
+  return schemas;
+}
+
+function getPluginDefaults() {
+  const defs = {};
+  for (const s of getPluginSchemas()) {
+    for (const f of s.fields) {
+      if (f?.key) defs[f.key] = f.default;
+    }
+  }
+  return defs;
+}
+
 const getText = (msg) =>
   msg?.conversation ||
   msg?.extendedTextMessage?.text ||
@@ -93,7 +113,7 @@ function createInstance(sid) {
 
   const inst = {
     sessionId: cleanId,
-    settings: { ...config.DEFAULTS },
+    settings: { ...config.DEFAULTS, ...getPluginDefaults() },
     webPassword: '',
     sock: null,
     authClearFn: null,
@@ -101,7 +121,7 @@ function createInstance(sid) {
     sentConnectMsg: false,
     pairingRequested: false,
     activePairCode: null,
-    connState: 'starting', // starting | qr | pairing | connecting | connected
+    connState: 'starting',
     qrDataUrl: null,
     restarting: false,
     openedAt: 0,
@@ -117,7 +137,7 @@ async function initInstance(sid) {
   const cleanId = String(sid || '').trim();
   await ensureSessionRecord(cleanId, config.DEFAULTS);
   const inst = createInstance(cleanId);
-  inst.settings = await loadSettings(config.DEFAULTS, cleanId);
+  inst.settings = await loadSettings(config.DEFAULTS, cleanId, getPluginDefaults());
   inst.webPassword = await getPassword(cleanId);
   if (!inst.sock && !inst.restarting) {
     await startBotFor(inst, 0);
@@ -129,7 +149,7 @@ async function handleForInst(inst, m) {
   try {
     if (!m?.message) return;
 
-    // 1) Status Broadcast Hook (Auto Status Seen / Auto Status React)
+    // 1) Status Broadcast Hook (Auto Status Seen / React)
     if (m.key?.remoteJid === 'status@broadcast') {
       for (const cmd of new Set(commands.values())) {
         if (typeof cmd.onStatus === 'function') {
@@ -139,6 +159,13 @@ async function handleForInst(inst, m) {
       return;
     }
 
+    // 2) Raw Message Hook (Anti-Delete, Anti-View-Once, etc.)
+    for (const cmd of new Set(commands.values())) {
+      if (typeof cmd.onRawMessage === 'function') {
+        cmd.onRawMessage(inst.sock, m, inst).catch(() => {});
+      }
+    }
+
     let msg = m.message;
     if (msg.ephemeralMessage) msg = msg.ephemeralMessage.message;
     if (msg.viewOnceMessageV2) msg = msg.viewOnceMessageV2.message;
@@ -146,7 +173,7 @@ async function handleForInst(inst, m) {
 
     const text = getText(msg).trim();
 
-    // 2) Non-prefix Message Hook (Status Save keywords & future auto-plugins)
+    // 3) Non-prefix Message Hook (Status Save keywords, etc.)
     if (text) {
       for (const cmd of new Set(commands.values())) {
         if (typeof cmd.onMessage === 'function') {
@@ -425,13 +452,13 @@ async function resetSessionForInst(inst) {
   startBotFor(inst, 400);
 }
 
-// ---------- Web panel (Privacy-Hardened) ----------
+// ---------- Web panel (Privacy-Hardened + Dynamic Plugin Settings) ----------
 function startWeb() {
   const app = express();
   app.use(express.json({ limit: '16kb' }));
   app.use(express.static(path.join(__dirname, 'public')));
 
-  const tokens = new Map(); // token -> { sessionId, exp }
+  const tokens = new Map();
   const tries = new Map();
   const pairTries = new Map();
 
@@ -459,7 +486,6 @@ function startWeb() {
     res.redirect('/#pairSection');
   });
 
-  // Public stats ONLY (never leaks phone numbers or session IDs)
   app.get('/api/public-stats', async (req, res) => {
     let activeBots = 0;
     for (const inst of instances.values()) {
@@ -474,7 +500,6 @@ function startWeb() {
     });
   });
 
-  // Private status for caller's own pairing session only
   app.get('/api/status', async (req, res) => {
     const targetSid = String(req.query.session || '').trim();
     if (!targetSid || !instances.has(targetSid)) {
@@ -589,6 +614,7 @@ function startWeb() {
     res.json({
       sessionId: inst.sessionId,
       settings: inst.settings,
+      schemas: getPluginSchemas(),
       botNumber,
       state: inst.connState,
       uptime: Math.floor((Date.now() - inst.startedAt) / 1000)
@@ -601,29 +627,21 @@ function startWeb() {
     const b = req.body || {};
     const next = { ...inst.settings };
 
-    if (typeof b.botName === 'string' && b.botName.trim()) {
-      next.botName = b.botName.trim().slice(0, 30);
-    }
-    if (typeof b.prefix === 'string' && b.prefix.trim()) {
-      next.prefix = b.prefix.trim().slice(0, 3);
-    }
-    if (['public', 'private'].includes(b.mode)) {
-      next.mode = b.mode;
-    }
-    if (typeof b.autoRead === 'boolean') {
-      next.autoRead = b.autoRead;
-    }
-    if (typeof b.statusSeen === 'boolean') {
-      next.statusSeen = b.statusSeen;
-    }
-    if (typeof b.statusReact === 'boolean') {
-      next.statusReact = b.statusReact;
-    }
-    if (typeof b.statusReactEmoji === 'string' && b.statusReactEmoji.trim()) {
-      next.statusReactEmoji = b.statusReactEmoji.trim().slice(0, 60);
-    }
-    if (typeof b.statusSave === 'boolean') {
-      next.statusSave = b.statusSave;
+    if (typeof b.botName === 'string' && b.botName.trim()) next.botName = b.botName.trim().slice(0, 30);
+    if (typeof b.prefix === 'string' && b.prefix.trim()) next.prefix = b.prefix.trim().slice(0, 3);
+    if (['public', 'private'].includes(b.mode)) next.mode = b.mode;
+    if (typeof b.autoRead === 'boolean') next.autoRead = b.autoRead;
+
+    for (const s of getPluginSchemas()) {
+      for (const f of s.fields) {
+        if (!(f.key in b)) continue;
+        const val = b[f.key];
+        if (f.type === 'toggle' && typeof val === 'boolean') next[f.key] = val;
+        if (f.type === 'text' && typeof val === 'string') next[f.key] = val.trim().slice(0, f.max || 80);
+        if (f.type === 'select' && Array.isArray(f.options)) {
+          if (f.options.some((o) => o.value === val)) next[f.key] = val;
+        }
+      }
     }
 
     inst.settings = next;
@@ -663,7 +681,6 @@ function startWeb() {
   await loadCommands();
   startWeb();
 
-  // Start main bot + auto-restore all previously linked bots from DB
   await initInstance(defaultSessionId);
   const saved = await listSessions(defaultSessionId);
   for (const s of saved) {
