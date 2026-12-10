@@ -1,25 +1,51 @@
-// ============ AUTH + SETTINGS (MongoDB) ============
+// ============ AUTH + SETTINGS (Multi-Instance MongoDB) ============
 import crypto from 'crypto';
 import mongoose from 'mongoose';
 import { proto, initAuthCreds, BufferJSON } from 'baileys';
 
-const Auth = mongoose.models.Auth ||
-  mongoose.model('Auth', new mongoose.Schema({ _id: String, data: String }, { versionKey: false }));
-const Setting = mongoose.models.Setting ||
-  mongoose.model('Setting', new mongoose.Schema({ _id: String, value: mongoose.Schema.Types.Mixed }, { versionKey: false }));
+const Auth =
+  mongoose.models.Auth ||
+  mongoose.model(
+    'Auth',
+    new mongoose.Schema({ _id: String, data: String }, { versionKey: false })
+  );
+
+const Setting =
+  mongoose.models.Setting ||
+  mongoose.model(
+    'Setting',
+    new mongoose.Schema(
+      { _id: String, value: mongoose.Schema.Types.Mixed },
+      { versionKey: false }
+    )
+  );
+
+const keyFor = (sessionId, name) => `${sessionId}::${name}`;
 
 // ---------- WhatsApp session -> MongoDB ----------
-async function useMongoAuthState(sessionId = 'main') {
-  const id = (k) => `${sessionId}:${k}`;
+async function useMongoAuthState(sessionId = 'bot_default') {
   const read = async (k) => {
-    const d = await Auth.findById(id(k)).lean();
+    const d = await Auth.findById(keyFor(sessionId, k)).lean();
     return d ? JSON.parse(d.data, BufferJSON.reviver) : null;
   };
+
   const write = (k, v) =>
-    Auth.updateOne({ _id: id(k) }, { $set: { data: JSON.stringify(v, BufferJSON.replacer) } }, { upsert: true });
-  const remove = (k) => Auth.deleteOne({ _id: id(k) });
+    Auth.updateOne(
+      { _id: keyFor(sessionId, k) },
+      { $set: { data: JSON.stringify(v, BufferJSON.replacer) } },
+      { upsert: true }
+    );
+
+  const remove = (k) => Auth.deleteOne({ _id: keyFor(sessionId, k) });
 
   const creds = (await read('creds')) || initAuthCreds();
+
+  // creds.update එක concurrent වෙලාවට order එක රැකගෙන save කිරීම
+  let saveQueue = Promise.resolve();
+  const saveCreds = () => {
+    saveQueue = saveQueue.then(() => write('creds', creds)).catch(() => {});
+    return saveQueue;
+  };
 
   return {
     state: {
@@ -27,51 +53,76 @@ async function useMongoAuthState(sessionId = 'main') {
       keys: {
         get: async (type, ids) => {
           const out = {};
-          await Promise.all(ids.map(async (i) => {
-            let v = await read(`${type}-${i}`);
-            if (type === 'app-state-sync-key' && v) v = proto.Message.AppStateSyncKeyData.fromObject(v);
-            out[i] = v;
-          }));
+          await Promise.all(
+            ids.map(async (i) => {
+              let v = await read(`${type}-${i}`);
+              if (type === 'app-state-sync-key' && v) {
+                v = proto.Message.AppStateSyncKeyData.fromObject(v);
+              }
+              out[i] = v;
+            })
+          );
           return out;
         },
         set: async (data) => {
           const jobs = [];
-          for (const cat in data)
+          for (const cat in data) {
             for (const i in data[cat]) {
               const v = data[cat][i];
               jobs.push(v ? write(`${cat}-${i}`, v) : remove(`${cat}-${i}`));
             }
+          }
           await Promise.all(jobs);
         }
       }
     },
-    saveCreds: () => write('creds', creds),
-    clear: () => Auth.deleteMany({ _id: new RegExp(`^${sessionId}:`) })
+    saveCreds,
+    clear: async () => {
+      await Auth.deleteMany({ _id: new RegExp(`^${escapeRegExp(sessionId)}::`) });
+    }
   };
 }
 
-// ---------- Settings ----------
-async function loadSettings(defaults) {
-  const d = await Setting.findById('settings').lean();
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// ---------- Per-Session Settings ----------
+async function loadSettings(defaults, sessionId = 'bot_default') {
+  const d = await Setting.findById(keyFor(sessionId, 'settings')).lean();
   return { ...defaults, ...(d ? d.value : {}) };
 }
-const saveSettings = (v) =>
-  Setting.updateOne({ _id: 'settings' }, { $set: { value: v } }, { upsert: true });
 
-// ---------- Web password ----------
-const newPass = () => crypto.randomBytes(4).toString('hex'); // e.g. a3f91c0e
+const saveSettings = (v, sessionId = 'bot_default') =>
+  Setting.updateOne(
+    { _id: keyFor(sessionId, 'settings') },
+    { $set: { value: v } },
+    { upsert: true }
+  );
 
-async function getPassword() {
-  const d = await Setting.findById('password').lean();
-  if (d) return d.value;
+// ---------- Per-Session Web Password ----------
+const newPass = () => crypto.randomBytes(4).toString('hex');
+
+async function getPassword(sessionId = 'bot_default') {
+  const docId = keyFor(sessionId, 'password');
+  const d = await Setting.findById(docId).lean();
+  if (d?.value) return d.value;
   const p = newPass();
-  await Setting.updateOne({ _id: 'password' }, { $set: { value: p } }, { upsert: true });
+  await Setting.updateOne({ _id: docId }, { $set: { value: p } }, { upsert: true });
   return p;
 }
-async function regenPassword() {
+
+async function regenPassword(sessionId = 'bot_default') {
+  const docId = keyFor(sessionId, 'password');
   const p = newPass();
-  await Setting.updateOne({ _id: 'password' }, { $set: { value: p } }, { upsert: true });
+  await Setting.updateOne({ _id: docId }, { $set: { value: p } }, { upsert: true });
   return p;
 }
 
-export { useMongoAuthState, loadSettings, saveSettings, getPassword, regenPassword };
+export {
+  useMongoAuthState,
+  loadSettings,
+  saveSettings,
+  getPassword,
+  regenPassword
+};
