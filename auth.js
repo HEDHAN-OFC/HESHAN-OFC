@@ -1,4 +1,4 @@
-// ============ AUTH & SESSION (ESM, MongoDB Multi-Instance) ============
+// ============ AUTH & SESSION (ESM, MongoDB Dynamic Plugin Settings) ============
 import mongoose from 'mongoose';
 import crypto from 'crypto';
 import { initAuthCreds, BufferJSON, proto } from 'baileys';
@@ -20,10 +20,7 @@ const settingSchema = new mongoose.Schema(
     prefix: { type: String, default: '.' },
     mode: { type: String, default: 'public' },
     autoRead: { type: Boolean, default: false },
-    statusSeen: { type: Boolean, default: true },
-    statusReact: { type: Boolean, default: true },
-    statusReactEmoji: { type: String, default: '❄️,❤️,🔥,😍,✨' },
-    statusSave: { type: Boolean, default: true },
+    extra: { type: mongoose.Schema.Types.Mixed, default: {} }, // All plugin settings live here
     webPassword: { type: String, default: '' },
     linkedNumber: { type: String, default: '', index: true },
     linkedAt: { type: Date, default: null }
@@ -36,10 +33,7 @@ const SettingModel = mongoose.models.WaSetting || mongoose.model('WaSetting', se
 
 const serialize = (obj) => JSON.stringify(obj, BufferJSON.replacer);
 const deserialize = (str) => JSON.parse(str, BufferJSON.reviver);
-
-function genPass() {
-  return crypto.randomBytes(4).toString('hex');
-}
+const genPass = () => crypto.randomBytes(4).toString('hex');
 
 export async function useMongoAuthState(sessionId) {
   const sid = String(sessionId || 'bot_default');
@@ -72,15 +66,6 @@ export async function useMongoAuthState(sessionId) {
     await AuthModel.deleteOne({ sessionId: sid, key: k });
   };
 
-  const saveCreds = async () => {
-    await writeData('creds', creds);
-  };
-
-  const clear = async () => {
-    keyCache.clear();
-    await AuthModel.deleteMany({ sessionId: sid });
-  };
-
   return {
     state: {
       creds,
@@ -90,11 +75,10 @@ export async function useMongoAuthState(sessionId) {
           await Promise.all(
             (ids || []).map(async (id) => {
               const raw = await readData(`${type}-${id}`);
-              if (type === 'app-state-sync-key' && raw) {
-                out[id] = proto.Message.AppStateSyncKeyData.fromObject(raw);
-              } else {
-                out[id] = raw || null;
-              }
+              out[id] =
+                type === 'app-state-sync-key' && raw
+                  ? proto.Message.AppStateSyncKeyData.fromObject(raw)
+                  : raw || null;
             })
           );
           return out;
@@ -106,16 +90,18 @@ export async function useMongoAuthState(sessionId) {
             for (const id of Object.keys(entries)) {
               const val = entries[id];
               const k = `${category}-${id}`;
-              if (val) tasks.push(writeData(k, val));
-              else tasks.push(removeData(k));
+              tasks.push(val ? writeData(k, val) : removeData(k));
             }
           }
           await Promise.all(tasks);
         }
       }
     },
-    saveCreds,
-    clear
+    saveCreds: async () => writeData('creds', creds),
+    clear: async () => {
+      keyCache.clear();
+      await AuthModel.deleteMany({ sessionId: sid });
+    }
   };
 }
 
@@ -124,13 +110,7 @@ export async function markSessionLinked(sessionId, botNumber = '') {
   const cleanNum = String(botNumber || '').replace(/\D/g, '');
   await SettingModel.updateOne(
     { sessionId: sid },
-    {
-      $set: {
-        sessionId: sid,
-        linkedNumber: cleanNum,
-        linkedAt: new Date()
-      }
-    },
+    { $set: { sessionId: sid, linkedNumber: cleanNum, linkedAt: new Date() } },
     { upsert: true }
   );
 }
@@ -141,7 +121,7 @@ export async function findSessionByNumber(phoneNumber) {
   return await SettingModel.findOne({ linkedNumber: cleanNum }).sort({ linkedAt: -1 }).lean();
 }
 
-export async function loadSettings(defaults, sessionId) {
+export async function loadSettings(defaults, sessionId, pluginDefaults = {}) {
   const sid = String(sessionId || 'bot_default');
   const doc = await SettingModel.findOne({ sessionId: sid }).lean();
   const pass = doc?.webPassword || genPass();
@@ -153,10 +133,7 @@ export async function loadSettings(defaults, sessionId) {
       prefix: defaults.prefix || '.',
       mode: defaults.mode || 'public',
       autoRead: Boolean(defaults.autoRead),
-      statusSeen: true,
-      statusReact: true,
-      statusReactEmoji: '❄️,❤️,🔥,😍,✨',
-      statusSave: true,
+      extra: { ...pluginDefaults },
       webPassword: pass
     });
   } else if (!doc.webPassword) {
@@ -164,31 +141,27 @@ export async function loadSettings(defaults, sessionId) {
   }
 
   return {
+    ...pluginDefaults,
+    ...(doc?.extra || {}),
     botName: doc?.botName || defaults.botName || 'HESHAN OFC',
     prefix: doc?.prefix || defaults.prefix || '.',
     mode: doc?.mode === 'private' ? 'private' : 'public',
-    autoRead: typeof doc?.autoRead === 'boolean' ? doc.autoRead : Boolean(defaults.autoRead),
-    statusSeen: typeof doc?.statusSeen === 'boolean' ? doc.statusSeen : true,
-    statusReact: typeof doc?.statusReact === 'boolean' ? doc.statusReact : true,
-    statusReactEmoji: doc?.statusReactEmoji || '❄️,❤️,🔥,😍,✨',
-    statusSave: typeof doc?.statusSave === 'boolean' ? doc.statusSave : true
+    autoRead: typeof doc?.autoRead === 'boolean' ? doc.autoRead : Boolean(defaults.autoRead)
   };
 }
 
 export async function saveSettings(nextSettings, sessionId) {
   const sid = String(sessionId || 'bot_default');
+  const { botName, prefix, mode, autoRead, ...extra } = nextSettings || {};
   await SettingModel.updateOne(
     { sessionId: sid },
     {
       $set: {
-        botName: nextSettings.botName,
-        prefix: nextSettings.prefix,
-        mode: nextSettings.mode,
-        autoRead: Boolean(nextSettings.autoRead),
-        statusSeen: Boolean(nextSettings.statusSeen),
-        statusReact: Boolean(nextSettings.statusReact),
-        statusReactEmoji: String(nextSettings.statusReactEmoji || '❄️').slice(0, 60),
-        statusSave: Boolean(nextSettings.statusSave)
+        botName: botName || 'HESHAN OFC',
+        prefix: prefix || '.',
+        mode: mode === 'private' ? 'private' : 'public',
+        autoRead: Boolean(autoRead),
+        extra
       }
     },
     { upsert: true }
@@ -222,7 +195,6 @@ export async function regenPassword(sessionId) {
 export async function listSessions(defaultSessionId) {
   const docs = await SettingModel.find({}).sort({ updatedAt: -1 }).lean();
   const map = new Map();
-
   for (const d of docs) {
     if (!d?.sessionId) continue;
     map.set(d.sessionId, {
@@ -234,7 +206,6 @@ export async function listSessions(defaultSessionId) {
       linkedAt: d.linkedAt || null
     });
   }
-
   if (defaultSessionId && !map.has(defaultSessionId)) {
     map.set(defaultSessionId, {
       sessionId: defaultSessionId,
@@ -245,7 +216,6 @@ export async function listSessions(defaultSessionId) {
       linkedAt: null
     });
   }
-
   return Array.from(map.values());
 }
 
@@ -259,17 +229,13 @@ export async function ensureSessionRecord(sessionId, defaults = {}) {
     }
     return existing;
   }
-  const pass = genPass();
   return await SettingModel.create({
     sessionId: sid,
     botName: defaults.botName || 'HESHAN OFC',
     prefix: defaults.prefix || '.',
     mode: defaults.mode || 'public',
     autoRead: Boolean(defaults.autoRead),
-    statusSeen: true,
-    statusReact: true,
-    statusReactEmoji: '❄️,❤️,🔥,😍,✨',
-    statusSave: true,
-    webPassword: pass
+    extra: {},
+    webPassword: genPass()
   });
 }
