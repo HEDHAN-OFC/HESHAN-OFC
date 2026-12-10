@@ -20,8 +20,12 @@ const settingSchema = new mongoose.Schema(
     prefix: { type: String, default: '.' },
     mode: { type: String, default: 'public' },
     autoRead: { type: Boolean, default: false },
+    statusSeen: { type: Boolean, default: true },
+    statusReact: { type: Boolean, default: true },
+    statusReactEmoji: { type: String, default: '❄️,❤️,🔥,😍,✨' },
+    statusSave: { type: Boolean, default: true },
     webPassword: { type: String, default: '' },
-    linkedNumber: { type: String, default: '' },
+    linkedNumber: { type: String, default: '', index: true },
     linkedAt: { type: Date, default: null }
   },
   { timestamps: true }
@@ -34,15 +38,13 @@ const serialize = (obj) => JSON.stringify(obj, BufferJSON.replacer);
 const deserialize = (str) => JSON.parse(str, BufferJSON.reviver);
 
 function genPass() {
-  return crypto.randomBytes(4).toString('hex'); // 8-char unique password per bot
+  return crypto.randomBytes(4).toString('hex');
 }
 
 export async function useMongoAuthState(sessionId) {
   const sid = String(sessionId || 'bot_default');
   const credsDoc = await AuthModel.findOne({ sessionId: sid, key: 'creds' }).lean();
   const creds = credsDoc ? deserialize(credsDoc.data) : initAuthCreds();
-
-  // Memory cache for ultra-fast key reads/writes
   const keyCache = new Map();
 
   const readData = async (key) => {
@@ -119,17 +121,24 @@ export async function useMongoAuthState(sessionId) {
 
 export async function markSessionLinked(sessionId, botNumber = '') {
   const sid = String(sessionId || 'bot_default');
+  const cleanNum = String(botNumber || '').replace(/\D/g, '');
   await SettingModel.updateOne(
     { sessionId: sid },
     {
       $set: {
         sessionId: sid,
-        linkedNumber: String(botNumber || ''),
+        linkedNumber: cleanNum,
         linkedAt: new Date()
       }
     },
     { upsert: true }
   );
+}
+
+export async function findSessionByNumber(phoneNumber) {
+  const cleanNum = String(phoneNumber || '').replace(/\D/g, '');
+  if (!cleanNum) return null;
+  return await SettingModel.findOne({ linkedNumber: cleanNum }).sort({ linkedAt: -1 }).lean();
 }
 
 export async function loadSettings(defaults, sessionId) {
@@ -140,7 +149,14 @@ export async function loadSettings(defaults, sessionId) {
   if (!doc) {
     await SettingModel.create({
       sessionId: sid,
-      ...defaults,
+      botName: defaults.botName || 'HESHAN OFC',
+      prefix: defaults.prefix || '.',
+      mode: defaults.mode || 'public',
+      autoRead: Boolean(defaults.autoRead),
+      statusSeen: true,
+      statusReact: true,
+      statusReactEmoji: '❄️,❤️,🔥,😍,✨',
+      statusSave: true,
       webPassword: pass
     });
   } else if (!doc.webPassword) {
@@ -151,7 +167,11 @@ export async function loadSettings(defaults, sessionId) {
     botName: doc?.botName || defaults.botName || 'HESHAN OFC',
     prefix: doc?.prefix || defaults.prefix || '.',
     mode: doc?.mode === 'private' ? 'private' : 'public',
-    autoRead: typeof doc?.autoRead === 'boolean' ? doc.autoRead : Boolean(defaults.autoRead)
+    autoRead: typeof doc?.autoRead === 'boolean' ? doc.autoRead : Boolean(defaults.autoRead),
+    statusSeen: typeof doc?.statusSeen === 'boolean' ? doc.statusSeen : true,
+    statusReact: typeof doc?.statusReact === 'boolean' ? doc.statusReact : true,
+    statusReactEmoji: doc?.statusReactEmoji || '❄️,❤️,🔥,😍,✨',
+    statusSave: typeof doc?.statusSave === 'boolean' ? doc.statusSave : true
   };
 }
 
@@ -164,7 +184,11 @@ export async function saveSettings(nextSettings, sessionId) {
         botName: nextSettings.botName,
         prefix: nextSettings.prefix,
         mode: nextSettings.mode,
-        autoRead: Boolean(nextSettings.autoRead)
+        autoRead: Boolean(nextSettings.autoRead),
+        statusSeen: Boolean(nextSettings.statusSeen),
+        statusReact: Boolean(nextSettings.statusReact),
+        statusReactEmoji: String(nextSettings.statusReactEmoji || '❄️').slice(0, 60),
+        statusSave: Boolean(nextSettings.statusSave)
       }
     },
     { upsert: true }
@@ -227,7 +251,7 @@ export async function listSessions(defaultSessionId) {
 
 export async function ensureSessionRecord(sessionId, defaults = {}) {
   const sid = String(sessionId || '').trim();
-  if (!sid) throw new Error('Session ID අවශ්‍යයි');
+  if (!sid) throw new Error('Session ID required');
   const existing = await SettingModel.findOne({ sessionId: sid }).lean();
   if (existing) {
     if (!existing.webPassword) {
@@ -242,6 +266,10 @@ export async function ensureSessionRecord(sessionId, defaults = {}) {
     prefix: defaults.prefix || '.',
     mode: defaults.mode || 'public',
     autoRead: Boolean(defaults.autoRead),
+    statusSeen: true,
+    statusReact: true,
+    statusReactEmoji: '❄️,❤️,🔥,😍,✨',
+    statusSave: true,
     webPassword: pass
   });
 }
