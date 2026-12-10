@@ -1,408 +1,173 @@
 <!DOCTYPE html>
-<html lang="si">
+<html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Link Device • WA Bot</title>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Link Device — HESHAN OFC</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
 <style>
-  :root {
-    --bg: #09090b;
-    --card: #111115;
-    --card-2: #18181f;
-    --tx: #f4f4f6;
-    --mut: #9ca3af;
-    --pri: #e11d48;
-    --pri-2: #be123c;
-    --ok: #22c55e;
-    --err: #ef4444;
-    --bd: rgba(255,255,255,0.09);
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    min-height: 100vh;
-    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-    background:
-      radial-gradient(circle at top, rgba(225, 29, 72, 0.16), transparent 50%),
-      var(--bg);
-    color: var(--tx);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 18px;
-  }
-  .card {
-    width: 100%;
-    max-width: 430px;
-    background: var(--card);
-    border: 1px solid var(--bd);
-    border-radius: 18px;
-    padding: 22px;
-    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
-  }
-  .top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    margin-bottom: 14px;
-  }
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
-  .logo {
-    width: 38px;
-    height: 38px;
-    border-radius: 11px;
-    background: linear-gradient(135deg, var(--pri), #7f1d1d);
-    display: grid;
-    place-items: center;
-    font-size: 18px;
-    font-weight: 700;
-  }
-  h1 { font-size: 18px; margin: 0; letter-spacing: -0.2px; }
-  .sid { font-size: 11px; color: var(--mut); font-family: ui-monospace, monospace; }
-  .pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 12px;
-    padding: 5px 10px;
-    border-radius: 999px;
-    background: var(--card-2);
-    border: 1px solid var(--bd);
-    color: var(--mut);
-    white-space: nowrap;
-  }
-  .dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: #eab308;
-  }
-  .pill.live .dot { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
-  .pill.live { color: #dcfce7; border-color: rgba(34,197,94,0.35); }
-  .sub {
-    font-size: 13px;
-    color: var(--mut);
-    margin: 0 0 16px;
-    line-height: 1.45;
-  }
-  .tabs {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 8px;
-    background: var(--card-2);
-    padding: 5px;
-    border-radius: 12px;
-    border: 1px solid var(--bd);
-    margin-bottom: 18px;
-  }
-  .tabs button {
-    margin: 0;
-    padding: 9px 10px;
-    border: 0;
-    border-radius: 9px;
-    background: transparent;
-    color: var(--mut);
-    font-size: 13px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: 0.18s ease;
-  }
-  .tabs button.on {
-    background: var(--pri);
-    color: #fff;
-    box-shadow: 0 4px 14px rgba(225, 29, 72, 0.35);
-  }
-  .box {
-    background: var(--card-2);
-    border: 1px solid var(--bd);
-    border-radius: 14px;
-    padding: 16px;
-    text-align: center;
-  }
-  #qr {
-    width: 230px;
-    max-width: 100%;
-    background: #fff;
-    padding: 10px;
-    border-radius: 12px;
-    display: block;
-    margin: 0 auto;
-  }
-  .spinner {
-    width: 26px;
-    height: 26px;
-    border: 3px solid rgba(255,255,255,0.12);
-    border-top-color: var(--pri);
-    border-radius: 50%;
-    animation: spin 0.8s linear infinite;
-    margin: 12px auto;
-  }
-  @keyframes spin { to { transform: rotate(360deg); } }
-  input {
-    width: 100%;
-    padding: 12px 14px;
-    border-radius: 10px;
-    border: 1px solid var(--bd);
-    background: var(--bg);
-    color: var(--tx);
-    font-size: 15px;
-    text-align: center;
-    outline: none;
-  }
-  input:focus { border-color: var(--pri); }
-  .btn {
-    width: 100%;
-    margin-top: 11px;
-    padding: 11px 14px;
-    border: 0;
-    border-radius: 10px;
-    background: var(--pri);
-    color: #fff;
-    font-size: 14px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: 0.18s ease;
-  }
-  .btn:hover:not(:disabled) { background: var(--pri-2); }
-  .btn:disabled { opacity: 0.6; cursor: not-allowed; }
-  .btn.ghost {
-    background: transparent;
-    border: 1px solid var(--bd);
-    color: var(--mut);
-    font-size: 12px;
-    padding: 9px;
-  }
-  .btn.ghost:hover:not(:disabled) { color: var(--tx); border-color: rgba(255,255,255,0.22); }
-  .code-wrap {
-    margin-top: 14px;
-    background: var(--bg);
-    border: 1px dashed rgba(225, 29, 72, 0.5);
-    border-radius: 12px;
-    padding: 14px 10px;
-  }
-  #code {
-    font-size: 28px;
-    font-weight: 800;
-    letter-spacing: 4px;
-    color: #fff;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  }
-  .copy-btn {
-    margin-top: 8px;
-    padding: 6px 12px;
-    font-size: 12px;
-    border-radius: 8px;
-    border: 1px solid var(--bd);
-    background: var(--card-2);
-    color: var(--tx);
-    cursor: pointer;
-  }
-  ol {
-    text-align: left;
-    color: var(--mut);
-    font-size: 12.5px;
-    padding-left: 18px;
-    margin: 14px 0 0;
-    line-height: 1.65;
-  }
-  #msg {
-    margin-top: 12px;
-    min-height: 18px;
-    font-size: 13px;
-    text-align: center;
-    line-height: 1.45;
-  }
-  .hide { display: none; }
+:root{--bg:#050507;--surface:#0c0c10;--surface2:#13131a;--tx:#f4f4f8;--mut:#8b8d98;--pri:#e11d48;--pri2:#be123c;--ok:#10b981;--warn:#f59e0b;--err:#ef4444;--bd:rgba(255,255,255,.08);--bd2:rgba(255,255,255,.15)}
+*{box-sizing:border-box;margin:0;padding:0}
+body{min-height:100vh;font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--tx);display:flex;align-items:center;justify-content:center;padding:24px 16px;position:relative;overflow-x:hidden}
+body::before{content:'';position:fixed;inset:0;background:radial-gradient(ellipse 75% 50% at 50% -10%,rgba(225,29,72,.22),transparent 65%),linear-gradient(rgba(255,255,255,.02) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.02) 1px,transparent 1px);background-size:100% 100%,42px 42px,42px 42px;pointer-events:none;z-index:0}
+#snow{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:50}
+.card{position:relative;z-index:1;width:100%;max-width:450px;background:rgba(12,12,16,.88);backdrop-filter:blur(16px);border:1px solid var(--bd);border-radius:18px;padding:24px;box-shadow:0 24px 60px rgba(0,0,0,.55);animation:fadeUp .35s ease}
+@keyframes fadeUp{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
+.top{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px;padding-bottom:14px;border-bottom:1px solid var(--bd)}
+.brand{display:flex;align-items:center;gap:10px}
+.logo{width:38px;height:38px;border-radius:11px;background:linear-gradient(135deg,var(--pri),#881337);display:grid;place-items:center;font-weight:800;font-size:16px;box-shadow:0 0 22px rgba(225,29,72,.35)}
+h1{font-size:17px;font-weight:700;letter-spacing:-.2px}
+.sid{font-size:11.5px;color:var(--mut);font-family:'JetBrains Mono',monospace;margin-top:2px}
+.pill{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:500;padding:5px 11px;border-radius:999px;background:var(--surface2);border:1px solid var(--bd);color:var(--mut);white-space:nowrap}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--warn);transition:.3s}
+.pill.live{color:#d1fae5;border-color:rgba(16,185,129,.35);background:rgba(16,185,129,.08)}
+.pill.live .dot{background:var(--ok);box-shadow:0 0 10px var(--ok)}
+.sub{font-size:13px;color:var(--mut);margin:0 0 16px;line-height:1.5}
+.tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px;background:var(--surface2);padding:5px;border-radius:12px;border:1px solid var(--bd);margin-bottom:16px}
+.tabs button{padding:9px 10px;border:0;border-radius:9px;background:transparent;color:var(--mut);font-size:13px;font-weight:600;cursor:pointer;transition:.2s}
+.tabs button.on{background:var(--pri);color:#fff;box-shadow:0 4px 14px rgba(225,29,72,.35)}
+.box{background:var(--surface2);border:1px solid var(--bd);border-radius:14px;padding:18px;text-align:center;animation:fadeUp .25s ease}
+#qr{width:220px;max-width:100%;background:#fff;padding:10px;border-radius:12px;display:block;margin:0 auto}
+.spin{width:26px;height:26px;border:2.5px solid rgba(255,255,255,.12);border-top-color:var(--pri);border-radius:50%;animation:sp .8s linear infinite;margin:10px auto}
+@keyframes sp{to{transform:rotate(360deg)}}
+input{width:100%;padding:12px 14px;border-radius:11px;border:1px solid var(--bd);background:var(--bg);color:var(--tx);font-size:14px;text-align:center;font-family:inherit;outline:none;transition:border-color .2s,box-shadow .2s}
+input:focus{border-color:var(--pri);box-shadow:0 0 0 3px rgba(225,29,72,.15)}
+.btn{position:relative;overflow:hidden;width:100%;margin-top:11px;padding:11px 14px;border:0;border-radius:11px;background:linear-gradient(135deg,var(--pri),var(--pri2));color:#fff;font-size:13.5px;font-weight:600;font-family:inherit;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:8px;transition:transform .18s,box-shadow .2s,opacity .2s}
+.btn::after{content:'';position:absolute;inset:0;background:linear-gradient(110deg,transparent 25%,rgba(255,255,255,.22) 50%,transparent 75%);transform:translateX(-120%);transition:transform .55s ease}
+.btn:hover:not(:disabled)::after{transform:translateX(120%)}
+.btn:hover:not(:disabled){transform:translateY(-1.5px);box-shadow:0 10px 25px rgba(225,29,72,.35)}
+.btn:active:not(:disabled){transform:scale(.98)}
+.btn:disabled{opacity:.55;cursor:not-allowed}
+.btn.alt{background:var(--surface2);color:var(--tx);border:1px solid var(--bd);box-shadow:none}
+.btn.alt:hover:not(:disabled){border-color:var(--bd2);background:#1b1b24;box-shadow:none}
+.btn.ghost{background:transparent;border:1px solid var(--bd);color:var(--mut);font-size:12.5px;padding:9px}
+.btn.ghost:hover:not(:disabled){color:var(--tx);border-color:var(--bd2);box-shadow:none}
+.code-wrap{margin-top:13px;background:var(--bg);border:1px dashed rgba(225,29,72,.55);border-radius:12px;padding:14px 10px}
+#code{font-size:26px;font-weight:800;letter-spacing:4px;color:#fff;font-family:'JetBrains Mono',monospace}
+.copy{margin-top:8px;padding:6px 12px;font-size:12px;border-radius:8px;border:1px solid var(--bd);background:var(--surface2);color:var(--tx);cursor:pointer;transition:.18s}
+.copy:hover{border-color:var(--bd2)}
+ol{text-align:left;color:var(--mut);font-size:12.5px;padding-left:18px;margin-top:13px;line-height:1.65}
+#msg{margin-top:12px;min-height:18px;font-size:12.5px;text-align:center;line-height:1.45}
+.foot{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+.hide{display:none!important}
 </style>
 </head>
 <body>
+<canvas id="snow"></canvas>
 <div class="card">
   <div class="top">
     <div class="brand">
-      <div class="logo">⚡</div>
-      <div>
-        <h1>WhatsApp Link</h1>
-        <div class="sid" id="sid">Session: loading...</div>
-      </div>
+      <div class="logo">H</div>
+      <div><h1>Link WhatsApp</h1><div class="sid" id="sid">Session: loading...</div></div>
     </div>
     <div class="pill" id="pill"><span class="dot"></span><span id="st">Connecting</span></div>
   </div>
 
-  <p class="sub" id="desc">QR Code scan කරන්න හෝ Phone Number එකට Pair Code එකක් අරන් WhatsApp link කරන්න.</p>
+  <p class="sub" id="desc">Scan the QR Code or request an 8-character Pair Code to connect your WhatsApp instance.</p>
 
   <div id="main">
     <div class="tabs">
-      <button id="tq" class="on" onclick="tab('q')">📷 QR Code</button>
-      <button id="tp" onclick="tab('p')">🔑 Pair Code</button>
+      <button id="tq" class="on" onclick="tab('q')">QR Code</button>
+      <button id="tp" onclick="tab('p')">Pair Code</button>
     </div>
 
     <div id="pq" class="box">
       <img id="qr" class="hide" alt="QR Code">
-      <div id="qrwait">
-        <div class="spinner"></div>
-        <div class="sub" style="margin:0">QR Code generate වෙනවා...</div>
-      </div>
+      <div id="qrwait"><div class="spin"></div><div style="font-size:12.5px;color:var(--mut)">Generating secure QR code...</div></div>
       <ol>
-        <li>WhatsApp open කර <b>Linked Devices</b> වෙත යන්න</li>
-        <li><b>Link a device</b> tap කර QR code එක scan කරන්න</li>
+        <li>Open WhatsApp and navigate to <b>Linked Devices</b></li>
+        <li>Tap <b>Link a device</b> and scan the QR code above</li>
       </ol>
     </div>
 
     <div id="pp" class="box hide">
-      <input id="num" type="tel" inputmode="numeric" placeholder="94771234567 (country code එක්ක)">
-      <button class="btn" id="pairBtn" onclick="getCode()">Pair Code ගන්න</button>
-
+      <input id="num" type="tel" inputmode="numeric" placeholder="Phone number with country code (e.g. 94771234567)">
+      <button class="btn" id="pairBtn" onclick="getCode()">Generate Pair Code</button>
       <div id="codeBox" class="code-wrap hide">
         <div id="code">---- ----</div>
-        <button class="copy-btn" onclick="copyCode()">📋 Code Copy</button>
+        <button class="copy" onclick="copyCode()">Copy Code</button>
       </div>
-
       <ol>
-        <li>WhatsApp &gt; <b>Linked Devices</b> &gt; <b>Link a device</b></li>
-        <li><b>Link with phone number instead</b> tap කරන්න</li>
-        <li>ඉහළ code එක WhatsApp එකේ ඇතුළත් කරන්න</li>
+        <li>Open WhatsApp &gt; <b>Linked Devices</b> &gt; <b>Link a device</b></li>
+        <li>Select <b>Link with phone number instead</b></li>
+        <li>Enter the 8-character code displayed above</li>
       </ol>
     </div>
 
-    <button class="btn ghost" onclick="resetPair()">🔄 Stuck වුණාද? Session Reset කරන්න</button>
+    <button class="btn ghost" onclick="resetPair()">Stuck? Reset Session</button>
   </div>
 
   <div id="msg"></div>
+
+  <div class="foot">
+    <a class="btn alt" href="/" style="margin-top:0">← Console</a>
+    <a class="btn alt" id="settingLink" href="/setting" style="margin-top:0">Settings →</a>
+  </div>
 </div>
 
 <script>
-const $ = (id) => document.getElementById(id);
-let pollTimer = null;
-let lastCode = '';
+const $=id=>document.getElementById(id);
+let activeSid=new URLSearchParams(location.search).get('session')||'',pollTimer=null,lastCode='';
 
-function say(t, type = 'ok') {
-  const el = $('msg');
-  el.textContent = t || '';
-  el.style.color = type === 'err' ? '#ef4444' : type === 'info' ? '#9ca3af' : '#22c55e';
-}
+function say(t,type='ok'){const e=$('msg');e.textContent=t||'';e.style.color=type==='err'?'#ef4444':type==='info'?'#9ca3af':'#10b981'}
+function tab(t){$('pq').classList.toggle('hide',t!=='q');$('pp').classList.toggle('hide',t!=='p');$('tq').classList.toggle('on',t==='q');$('tp').classList.toggle('on',t==='p')}
+function showCode(c){if(!c)return;lastCode=c;$('code').textContent=c;$('codeBox').classList.remove('hide')}
+function hideCode(){lastCode='';$('code').textContent='---- ----';$('codeBox').classList.add('hide')}
+function copyCode(){if(!lastCode)return;navigator.clipboard?.writeText(lastCode).then(()=>say('Pairing code copied to clipboard.'))}
 
-function tab(t) {
-  $('pq').classList.toggle('hide', t !== 'q');
-  $('pp').classList.toggle('hide', t !== 'p');
-  $('tq').classList.toggle('on', t === 'q');
-  $('tp').classList.toggle('on', t === 'p');
-}
-
-function showCode(code) {
-  if (!code) return;
-  lastCode = code;
-  $('code').textContent = code;
-  $('codeBox').classList.remove('hide');
-}
-
-function hideCode() {
-  lastCode = '';
-  $('code').textContent = '---- ----';
-  $('codeBox').classList.add('hide');
-}
-
-function copyCode() {
-  if (!lastCode) return;
-  navigator.clipboard?.writeText(lastCode).then(() => say('Code එක copy වුණා!'));
-}
-
-async function poll() {
+async function poll(){
   clearTimeout(pollTimer);
-  try {
-    const res = await fetch('/api/status', { cache: 'no-store' });
-    const j = await res.json();
-    if (j.sessionId) $('sid').textContent = 'Session: ' + j.sessionId;
-
-    if (j.state === 'connected') {
-      $('main').classList.add('hide');
-      $('pill').classList.add('live');
-      $('st').textContent = 'Connected';
-      $('desc').textContent = '✅ Bot සාර්ථකව WhatsApp සමඟ link වුණා!' + (j.botNumber ? ' (' + j.botNumber + ')' : '');
-      say('දැන් Web Panel එකට ගිහින් settings බලන්න පුළුවන්.');
-      return;
+  try{
+    const q=activeSid?`?session=${encodeURIComponent(activeSid)}`:'';
+    const res=await fetch(`/api/status${q}`,{cache:'no-store'}),j=await res.json();
+    if(j.sessionId){
+      activeSid=j.sessionId;$('sid').textContent='Session: '+j.sessionId;
+      $('settingLink').href='/setting?session='+encodeURIComponent(j.sessionId);
     }
-
+    if(j.state==='connected'){
+      $('main').classList.add('hide');$('pill').classList.add('live');$('st').textContent='Online';
+      $('desc').textContent='Instance successfully linked to WhatsApp'+(j.botNumber?' ('+j.botNumber+').':'.');
+      say('You can now open Settings to configure this bot.');return;
+    }
     $('pill').classList.remove('live');
-
-    if (j.pairCode) {
-      $('st').textContent = 'Enter Code';
-      showCode(j.pairCode);
-      say('Code එක WhatsApp එකේ ගහලා confirm කරන්න (link වෙනකල් රැඳී සිටින්න).', 'info');
-    } else if (j.state === 'qr') {
-      $('st').textContent = 'Ready';
-      $('desc').textContent = 'QR scan කරන්න හෝ Pair Code tab එක පාවිච්චි කරන්න.';
-    } else {
-      $('st').textContent = j.state === 'pairing' ? 'Linking...' : 'Starting';
-      $('desc').textContent = 'Server එක socket ready කරමින් පවතී...';
-    }
-
-    if (j.qr) {
-      $('qr').src = j.qr;
-      $('qr').classList.remove('hide');
-      $('qrwait').classList.add('hide');
-    }
-  } catch {
-    $('st').textContent = 'Offline';
-    $('desc').textContent = 'Server එකට connect වෙන්න බැහැ.';
-  }
-  pollTimer = setTimeout(poll, 2500);
+    if(j.pairCode){$('st').textContent='Awaiting Confirm';showCode(j.pairCode);say('Enter the code in WhatsApp and confirm to finish linking.','info')}
+    else if(j.state==='qr'){$('st').textContent='QR Ready';$('desc').textContent='Scan the QR Code or switch to Pair Code.'}
+    else{$('st').textContent=j.state==='pairing'?'Linking':'Initializing';$('desc').textContent='Preparing WhatsApp socket connection...'}
+    if(j.qr){$('qr').src=j.qr;$('qr').classList.remove('hide');$('qrwait').classList.add('hide')}
+  }catch{$('st').textContent='Offline';$('desc').textContent='Unable to reach the server.'}
+  pollTimer=setTimeout(poll,2500);
 }
 
-async function getCode() {
-  say('');
-  hideCode();
-  const btn = $('pairBtn');
-  btn.disabled = true;
-  btn.textContent = 'Code සාදමින්...';
-  try {
-    const r = await fetch('/api/pair', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ number: $('num').value })
-    });
-    const j = await r.json();
-    if (!r.ok) throw new Error(j.error || 'Error');
-    showCode(j.code);
-    say('මේ code එක WhatsApp > Linked Devices හි ඇතුළත් කරන්න.');
-  } catch (e) {
-    const raw = String(e?.message || '');
-    if (raw.toLowerCase().includes('rate-overlimit')) {
-      say('WhatsApp pairing limit එකට ඇවිත්. විනාඩි 20–30කින් නැවත try කරන්න (නැත්නම් QR Code tab එක පාවිච්චි කරන්න).', 'err');
-    } else {
-      say(raw || 'Error', 'err');
-    }
-  } finally {
-    btn.disabled = false;
-    btn.textContent = 'Pair Code ගන්න';
-  }
+async function getCode(){
+  say('');hideCode();const b=$('pairBtn');b.disabled=true;b.textContent='Generating...';
+  try{
+    const r=await fetch('/api/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:activeSid,number:$('num').value})});
+    const j=await r.json();if(!r.ok)throw new Error(j.error||'Pairing failed');
+    showCode(j.code);say('Enter this code in WhatsApp > Linked Devices.');
+  }catch(e){
+    const m=String(e?.message||'');
+    say(m.toLowerCase().includes('rate-overlimit')?'WhatsApp rate limit reached. Wait 20–30 minutes or use QR Code instead.':(m||'Error'),'err');
+  }finally{b.disabled=false;b.textContent='Generate Pair Code'}
 }
 
-async function resetPair() {
-  say('Session reset කරමින්...', 'info');
-  hideCode();
-  $('qr').classList.add('hide');
-  $('qrwait').classList.remove('hide');
-  try {
-    const r = await fetch('/api/reset-pair', { method: 'POST' });
-    const j = await r.json();
-    if (!r.ok) throw new Error(j.error || 'Reset failed');
-    say(j.message);
-  } catch (e) {
-    say(e.message, 'err');
-  }
+async function resetPair(){
+  say('Resetting session...','info');hideCode();$('qr').classList.add('hide');$('qrwait').classList.remove('hide');
+  try{
+    const r=await fetch('/api/reset-pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:activeSid})});
+    const j=await r.json();if(!r.ok)throw new Error(j.error||'Reset failed');
+    say('Session cleared. Fresh QR / Pair Code is initializing...');
+  }catch(e){say(e.message,'err')}
   poll();
 }
 
-$('num').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') getCode();
-});
-
+$('num').addEventListener('keydown',e=>{if(e.key==='Enter')getCode()});
 poll();
+
+// Subtle realistic snowfall (non-intrusive)
+(()=>{const c=$('snow'),x=c.getContext('2d');let w,h,f=[];
+const rs=()=>{w=c.width=innerWidth;h=c.height=innerHeight;f=Array.from({length:Math.min(65,Math.floor(w/20))},()=>({x:Math.random()*w,y:Math.random()*h,r:Math.random()*2+.7,vy:Math.random()*.7+.3,vx:(Math.random()-.5)*.3,a:Math.random()*.4+.15,ph:Math.random()*6.28}))};
+rs();addEventListener('resize',rs);
+(function loop(){x.clearRect(0,0,w,h);for(const p of f){p.ph+=.012;p.y+=p.vy;p.x+=p.vx+Math.sin(p.ph)*.25;if(p.y>h){p.y=-5;p.x=Math.random()*w}if(p.x>w)p.x=0;if(p.x<0)p.x=w;x.beginPath();x.arc(p.x,p.y,p.r,0,6.28);x.fillStyle=`rgba(255,255,255,${p.a})`;x.fill()}requestAnimationFrame(loop)})()})();
 </script>
 </body>
 </html>
