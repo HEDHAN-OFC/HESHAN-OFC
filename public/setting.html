@@ -6,38 +6,40 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
 <style>
-:root{--bg:#050507;--surface:#0c0c10;--surface2:#13131a;--tx:#f4f4f8;--mut:#8b8d98;--pri:#e11d48;--pri2:#be123c;--ok:#10b981;--err:#ef4444;--bd:rgba(255,255,255,.08);--bd2:rgba(255,255,255,.15)}
+:root{--bg:#050507;--surface:#0c0c10;--surface2:#13131a;--tx:#f4f4f8;--mut:#8b8d98;--pri:#e11d48;--pri2:#be123c;--ok:#10b981;--err:#ef4444;--bd:rgba(255,255,255,.08);--bd2:rgba(255,255,255,.16)}
 *{box-sizing:border-box;margin:0;padding:0}
 body{min-height:100vh;font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--tx);display:flex;align-items:center;justify-content:center;padding:24px 16px;position:relative;overflow-x:hidden}
 body::before{content:'';position:fixed;inset:0;background:radial-gradient(ellipse 75% 50% at 50% -10%,rgba(225,29,72,.2),transparent 65%),linear-gradient(rgba(255,255,255,.02) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.02) 1px,transparent 1px);background-size:100% 100%,42px 42px,42px 42px;pointer-events:none;z-index:0}
-#snow{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:50}
-.card{position:relative;z-index:1;width:100%;max-width:470px;background:rgba(12,12,16,.88);backdrop-filter:blur(16px);border:1px solid var(--bd);border-radius:18px;padding:24px;box-shadow:0 24px 60px rgba(0,0,0,.55);animation:fadeUp .35s ease}
+#snow{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:99}
+.card{position:relative;z-index:1;width:100%;max-width:470px;background:rgba(12,12,16,.9);backdrop-filter:blur(16px);border:1px solid var(--bd);border-radius:18px;padding:24px;box-shadow:0 24px 60px rgba(0,0,0,.55);animation:fadeUp .35s ease}
 @keyframes fadeUp{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
 .head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:20px;padding-bottom:14px;border-bottom:1px solid var(--bd)}
 .brand{display:flex;align-items:center;gap:10px}
-.logo{width:36px;height:36px;border-radius:10px;background:linear-gradient(135deg,var(--pri),#881337);display:grid;place-items:center;font-weight:800;font-size:15px;box-shadow:0 0 20px rgba(225,29,72,.35)}
+.logo{width:36px;height:36px;border-radius:10px;background:linear-gradient(135deg,var(--pri),#881337);display:grid;place-items:center;box-shadow:0 0 20px rgba(225,29,72,.35)}
+.logo svg{width:20px;height:20px;fill:none;stroke:#fff;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 h1{font-size:17px;font-weight:700;letter-spacing:-.2px}
-.sub{font-size:11.5px;color:var(--mut);font-family:'JetBrains Mono',monospace;margin-top:2px}
+.sub{font-size:11.5px;color:var(--mut);margin-top:2px}
 .back{font-size:12.5px;color:var(--tx);text-decoration:none;padding:7px 12px;border-radius:9px;background:var(--surface2);border:1px solid var(--bd);transition:.18s}
 .back:hover{border-color:var(--bd2);background:#1b1b24}
 .stats{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px}
 .stat{background:var(--surface2);border:1px solid var(--bd);border-radius:12px;padding:12px}
 .stat-k{font-size:11px;text-transform:uppercase;letter-spacing:.6px;color:var(--mut);font-weight:600}
 .stat-v{font-size:14px;font-weight:700;margin-top:4px;font-family:'JetBrains Mono',monospace}
-label{display:block;font-size:12.5px;color:var(--mut);margin:13px 0 6px;font-weight:500}
-input[type=text],input[type=password],select{width:100%;padding:11px 13px;border-radius:11px;border:1px solid var(--bd);background:var(--bg);color:var(--tx);font-size:13.5px;font-family:inherit;outline:none;transition:border-color .2s,box-shadow .2s}
+.sec{font-size:11px;text-transform:uppercase;letter-spacing:.8px;color:#fb7185;font-weight:700;margin:18px 0 6px}
+label{display:block;font-size:12.5px;color:var(--mut);margin:12px 0 6px;font-weight:500}
+input[type=text],input[type=tel],input[type=password],select{width:100%;padding:11px 13px;border-radius:11px;border:1px solid var(--bd);background:var(--bg);color:var(--tx);font-size:13.5px;font-family:inherit;outline:none;transition:border-color .2s,box-shadow .2s}
 input:focus,select:focus{border-color:var(--pri);box-shadow:0 0 0 3px rgba(225,29,72,.15)}
-.toggle{display:flex;align-items:center;justify-content:space-between;background:var(--surface2);border:1px solid var(--bd);border-radius:12px;padding:12px 14px;margin-top:14px;font-size:13.5px;font-weight:500}
+.toggle{display:flex;align-items:center;justify-content:space-between;background:var(--surface2);border:1px solid var(--bd);border-radius:12px;padding:12px 14px;margin-top:10px;font-size:13.5px;font-weight:500}
 .sw{position:relative;width:42px;height:24px;display:inline-block}
 .sw input{opacity:0;width:0;height:0}
 .sl{position:absolute;inset:0;background:#272732;border-radius:999px;cursor:pointer;transition:.25s}
 .sl::before{content:'';position:absolute;height:18px;width:18px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.25s cubic-bezier(.22,1,.36,1)}
 .sw input:checked+.sl{background:var(--pri)}
 .sw input:checked+.sl::before{transform:translateX(18px)}
-.btn{position:relative;overflow:hidden;width:100%;margin-top:14px;padding:11px 14px;border:0;border-radius:11px;background:linear-gradient(135deg,var(--pri),var(--pri2));color:#fff;font-size:13.5px;font-weight:600;font-family:inherit;cursor:pointer;transition:transform .18s,box-shadow .2s}
-.btn::after{content:'';position:absolute;inset:0;background:linear-gradient(110deg,transparent 25%,rgba(255,255,255,.22) 50%,transparent 75%);transform:translateX(-120%);transition:transform .55s ease}
+.btn{position:relative;overflow:hidden;width:100%;margin-top:14px;padding:11px 14px;border:0;border-radius:11px;background:linear-gradient(135deg,#f43f5e,var(--pri),var(--pri2));color:#fff;font-size:13.5px;font-weight:600;font-family:inherit;cursor:pointer;transition:transform .18s,box-shadow .2s}
+.btn::after{content:'';position:absolute;inset:0;background:linear-gradient(110deg,transparent 25%,rgba(255,255,255,.24) 50%,transparent 75%);transform:translateX(-120%);transition:transform .55s ease}
 .btn:hover::after{transform:translateX(120%)}
-.btn:hover{transform:translateY(-1.5px);box-shadow:0 10px 25px rgba(225,29,72,.35)}
+.btn:hover{transform:translateY(-1.5px);box-shadow:0 10px 25px rgba(225,29,72,.38)}
 .btn:active{transform:scale(.98)}
 .btn.alt{background:var(--surface2);color:var(--tx);border:1px solid var(--bd);box-shadow:none}
 .btn.alt:hover{border-color:var(--bd2);background:#1b1b24;box-shadow:none}
@@ -51,16 +53,22 @@ input:focus,select:focus{border-color:var(--pri);box-shadow:0 0 0 3px rgba(225,2
 <div class="card">
   <div class="head">
     <div class="brand">
-      <div class="logo">⚙</div>
-      <div><h1>Bot Configuration</h1><div class="sub" id="sidTag">Session: loading...</div></div>
+      <div class="logo">
+        <svg viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4"/><circle cx="12" cy="3" r="1"/><circle cx="9" cy="13" r="1.2" fill="#fff" stroke="none"/><circle cx="15" cy="13" r="1.2" fill="#fff" stroke="none"/><path d="M9.5 16.5h5"/><path d="M2 12h2M20 12h2"/></svg>
+      </div>
+      <div><h1>Bot Settings</h1><div class="sub">Private Instance Control</div></div>
     </div>
-    <a class="back" href="/">← Console</a>
+    <a class="back" href="/">← Home</a>
   </div>
 
   <div id="login">
-    <label>Access Password (sent to your WhatsApp on connection)</label>
-    <input type="password" id="pw" placeholder="Enter instance password">
-    <button class="btn" onclick="login()">Authenticate</button>
+    <div id="phoneWrap">
+      <label>Bot Phone Number (with country code)</label>
+      <input type="tel" inputmode="numeric" id="phoneInput" placeholder="e.g. 94705836838">
+    </div>
+    <label>Access Password (sent to your WhatsApp)</label>
+    <input type="password" id="pw" placeholder="Enter your private password">
+    <button class="btn" onclick="login()">Sign In</button>
   </div>
 
   <div id="panel" class="hide">
@@ -69,6 +77,7 @@ input:focus,select:focus{border-color:var(--pri);box-shadow:0 0 0 3px rgba(225,2
       <div class="stat"><div class="stat-k">Uptime</div><div class="stat-v" id="uptime">-</div></div>
     </div>
 
+    <div class="sec">General</div>
     <label>Bot Display Name</label>
     <input type="text" id="botName" maxlength="30">
 
@@ -82,8 +91,27 @@ input:focus,select:focus{border-color:var(--pri);box-shadow:0 0 0 3px rgba(225,2
     </select>
 
     <div class="toggle">
-      <span>Auto-Read Incoming Messages</span>
+      <span>Auto-Read Messages</span>
       <label class="sw" style="margin:0"><input type="checkbox" id="autoRead"><span class="sl"></span></label>
+    </div>
+
+    <div class="sec">Status Automation</div>
+    <div class="toggle">
+      <span>Auto Status Seen</span>
+      <label class="sw" style="margin:0"><input type="checkbox" id="statusSeen"><span class="sl"></span></label>
+    </div>
+
+    <div class="toggle">
+      <span>Auto Status React</span>
+      <label class="sw" style="margin:0"><input type="checkbox" id="statusReact"><span class="sl"></span></label>
+    </div>
+
+    <label>Status React Emoji (single or comma-separated)</label>
+    <input type="text" id="statusReactEmoji" maxlength="60" placeholder="e.g. ❄️ or ❤️,🔥,❄️">
+
+    <div class="toggle">
+      <span>Auto Status Save (Keyword Reply)</span>
+      <label class="sw" style="margin:0"><input type="checkbox" id="statusSave"><span class="sl"></span></label>
     </div>
 
     <button class="btn" onclick="save()">Save Configuration</button>
@@ -97,9 +125,9 @@ input:focus,select:focus{border-color:var(--pri);box-shadow:0 0 0 3px rgba(225,2
 </div>
 
 <script>
-const $=id=>document.getElementById(id),sessionId=new URLSearchParams(location.search).get('session')||'',tokenKey='t_'+(sessionId||'main');
-let token=sessionStorage.getItem(tokenKey)||'';
-$('sidTag').textContent=sessionId?'Session: '+sessionId:'Main Instance';
+const $=id=>document.getElementById(id),urlSid=new URLSearchParams(location.search).get('session')||'';
+let token=sessionStorage.getItem('bot_tok')||'';
+if(urlSid)$('phoneWrap').classList.add('hide');
 
 function say(t,err=false){$('msg').textContent=t||'';$('msg').style.color=err?'#ef4444':'#10b981'}
 function fmtUp(s){const h=Math.floor(s/3600),m=Math.floor((s%3600)/60);return h>0?`${h}h ${m}m`:`${m}m`}
@@ -110,43 +138,59 @@ async function api(url,body){
 }
 
 async function login(){
-  try{const j=await api('/api/login',{sessionId,password:$('pw').value});token=j.token;sessionStorage.setItem(tokenKey,token);say('');load()}
-  catch(e){say(e.message,true)}
+  const phone=($('phoneInput').value||'').trim();
+  if(!urlSid&&!phone)return say('Please enter your bot phone number.',true);
+  try{
+    const j=await api('/api/login',{phoneNumber:phone,sessionId:urlSid,password:$('pw').value});
+    token=j.token;sessionStorage.setItem('bot_tok',token);say('');load();
+  }catch(e){say(e.message,true)}
 }
 
 async function load(){
   try{
     const j=await api('/api/settings');
     $('login').classList.add('hide');$('panel').classList.remove('hide');
-    $('sidTag').textContent='Session: '+(j.sessionId||'default');
     $('botName').value=j.settings.botName;$('prefix').value=j.settings.prefix;$('mode').value=j.settings.mode;
-    $('autoRead').checked=Boolean(j.settings.autoRead);$('botNum').textContent=j.botNumber||'Not linked';$('uptime').textContent=fmtUp(j.uptime||0);
+    $('autoRead').checked=Boolean(j.settings.autoRead);
+    $('statusSeen').checked=j.settings.statusSeen!==false;
+    $('statusReact').checked=j.settings.statusReact!==false;
+    $('statusReactEmoji').value=j.settings.statusReactEmoji||'❄️';
+    $('statusSave').checked=j.settings.statusSave!==false;
+    $('botNum').textContent=j.botNumber||'Linked';$('uptime').textContent=fmtUp(j.uptime||0);
   }catch{logout()}
 }
 
 async function save(){
   try{
-    await api('/api/settings',{botName:$('botName').value,prefix:$('prefix').value,mode:$('mode').value,autoRead:$('autoRead').checked});
-    say('Configuration saved and applied live.');
+    await api('/api/settings',{
+      botName:$('botName').value,
+      prefix:$('prefix').value,
+      mode:$('mode').value,
+      autoRead:$('autoRead').checked,
+      statusSeen:$('statusSeen').checked,
+      statusReact:$('statusReact').checked,
+      statusReactEmoji:$('statusReactEmoji').value,
+      statusSave:$('statusSave').checked
+    });
+    say('Saved to database! Settings will persist across restarts.');
   }catch(e){say(e.message,true)}
 }
 
 async function newPw(){
   if(!confirm('Generate a new password? It will be sent to your WhatsApp.'))return;
-  try{await api('/api/password',{});say('New password generated and sent to WhatsApp.');setTimeout(logout,1500)}
+  try{await api('/api/password',{});say('New password sent to your WhatsApp.');setTimeout(logout,1500)}
   catch(e){say(e.message,true)}
 }
 
-function logout(){token='';sessionStorage.removeItem(tokenKey);$('panel').classList.add('hide');$('login').classList.remove('hide')}
+function logout(){token='';sessionStorage.removeItem('bot_tok');$('panel').classList.add('hide');$('login').classList.remove('hide')}
 
 if(token)load();
 $('pw').addEventListener('keydown',e=>{if(e.key==='Enter')login()});
 
-// Subtle realistic snowfall (non-intrusive)
 (()=>{const c=$('snow'),x=c.getContext('2d');let w,h,f=[];
-const rs=()=>{w=c.width=innerWidth;h=c.height=innerHeight;f=Array.from({length:Math.min(65,Math.floor(w/20))},()=>({x:Math.random()*w,y:Math.random()*h,r:Math.random()*2+.7,vy:Math.random()*.7+.3,vx:(Math.random()-.5)*.3,a:Math.random()*.4+.15,ph:Math.random()*6.28}))};
+const rs=()=>{w=c.width=innerWidth;h=c.height=innerHeight;const n=Math.max(40,Math.min(90,Math.floor(w/12)));f=Array.from({length:n},()=>({x:Math.random()*w,y:Math.random()*h,r:Math.random()*2.3+.9,vy:Math.random()*1+.4,vx:(Math.random()-.5)*.35,a:Math.random()*.5+.25,ph:Math.random()*6.28}))};
 rs();addEventListener('resize',rs);
-(function loop(){x.clearRect(0,0,w,h);for(const p of f){p.ph+=.012;p.y+=p.vy;p.x+=p.vx+Math.sin(p.ph)*.25;if(p.y>h){p.y=-5;p.x=Math.random()*w}if(p.x>w)p.x=0;if(p.x<0)p.x=w;x.beginPath();x.arc(p.x,p.y,p.r,0,6.28);x.fillStyle=`rgba(255,255,255,${p.a})`;x.fill()}requestAnimationFrame(loop)})()})();
+(function loop(){x.clearRect(0,0,w,h);for(const p of f){p.ph+=.014;p.y+=p.vy;p.x+=p.vx+Math.sin(p.ph)*.3;if(p.y>h+5){p.y=-5;p.x=Math.random()*w}if(p.x>w+5)p.x=-5;if(p.x<-5)p.x=w+5;x.beginPath();x.arc(p.x,p.y,p.r,0,6.28);x.fillStyle=`rgba(255,255,255,${p.a})`;x.fill()}requestAnimationFrame(loop)})()})();
 </script>
 </body>
 </html>
