@@ -17,6 +17,14 @@ const MAX_SESSIONS = 100;
 
 const pendingByCard = new Map();
 
+function withTimeout(promise, ms, label = 'Timed out') {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(label)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 function getBotKey(sock, inst) {
   if (inst?.sessionId) return inst.sessionId;
   const num = String(sock?.user?.id || '').split(':')[0].split('@')[0];
@@ -83,7 +91,7 @@ async function searchSong(query) {
   if (ytMatch) {
     const vid = ytMatch[1];
     try {
-      const info = await yts({ videoId: vid });
+      const info = await withTimeout(yts({ videoId: vid }), 8000, 'Search timeout');
       if (info?.title) {
         return {
           url: `https://www.youtube.com/watch?v=${vid}`,
@@ -103,9 +111,9 @@ async function searchSong(query) {
     };
   }
 
-  // 1) Primary fast search with yt-search
+  // 1) Primary fast search with yt-search (max 8s)
   try {
-    const res = await yts(clean);
+    const res = await withTimeout(yts(clean), 8000, 'yts timeout');
     const v = res?.videos?.[0];
     if (v?.url) {
       return {
@@ -127,7 +135,7 @@ async function searchSong(query) {
 
   for (const ep of endpoints) {
     try {
-      const { data } = await axios.get(ep, { timeout: 15000 });
+      const { data } = await axios.get(ep, { timeout: 10000 });
       const arr =
         data?.result?.videos ||
         data?.result?.results ||
@@ -220,7 +228,6 @@ export default {
   alias: ['play', 'mp3', 'ytmp3', 'music'],
   desc: 'Search and download YouTube songs (1: MP3, 2: Document, 3: Voice Note)',
 
-  // Strictly listens for 1 / 2 / 3 replies ONLY to this bot's song card
   onRawMessage: async (sock, msg, inst) => {
     try {
       if (!msg?.message || !msg?.key?.remoteJid || msg.key.remoteJid === 'status@broadcast') return;
@@ -331,9 +338,13 @@ export default {
       let sentCard = null;
       if (info.thumbnail) {
         try {
+          const imgRes = await axios.get(info.thumbnail, {
+            responseType: 'arraybuffer',
+            timeout: 5000
+          });
           sentCard = await sock.sendMessage(
             ctx.from,
-            { image: { url: info.thumbnail }, caption: cardText },
+            { image: Buffer.from(imgRes.data), caption: cardText },
             { quoted: msg }
           );
         } catch {}
