@@ -1,7 +1,7 @@
 const API_KEY = 'chama_api_9c55e3c6d014abbdf65054f9046a920b';
 const API_ORIGIN = 'https://api.chamindu.site';
 const SAVETUBE_MP3 = `${API_ORIGIN}/api/v1/youtube/savetube/mp3`;
-const SESSION_TTL_MS = 15 * 60 * 1000; // 15 minutes
+const SESSION_TTL_MS = 15 * 60 * 1000;
 const MAX_SESSIONS = 100;
 
 function getSongSessions(inst) {
@@ -101,7 +101,6 @@ function normalizeUrl(val) {
 function findDownloadUrl(obj) {
   if (!obj || typeof obj !== 'object') return null;
 
-  // Check common direct keys first
   const directCandidates = [
     obj.download,
     obj.downloadUrl,
@@ -130,7 +129,6 @@ function findDownloadUrl(obj) {
     }
   }
 
-  // Deep fallback scan
   const seen = new Set();
   let found = null;
 
@@ -176,36 +174,67 @@ function findDownloadUrl(obj) {
 }
 
 async function fetchSaveTubeAudio(ytUrl) {
-  const endpoint = `${SAVETUBE_MP3}?url=${encodeURIComponent(ytUrl)}&api_key=${encodeURIComponent(API_KEY)}`;
-  const res = await fetch(endpoint, {
-    headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json, audio/*, */*' }
-  });
-  if (!res.ok) throw new Error(`API HTTP ${res.status}`);
+  const baseQs = `url=${encodeURIComponent(ytUrl)}&api_key=${encodeURIComponent(API_KEY)}`;
+  const attempts = [
+    `${SAVETUBE_MP3}?${baseQs}`,
+    `${SAVETUBE_MP3}?${baseQs}&quality=128`,
+    `${SAVETUBE_MP3}?${baseQs}&quality=320`
+  ];
 
-  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  let lastErr = 'API HTTP 400';
 
-  // Case 1: API returned raw audio stream directly
-  if (ct.includes('audio/') || ct.includes('application/octet-stream')) {
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (!buf.length) throw new Error('Empty audio buffer');
-    return { buf, contentType: ct };
+  for (const endpoint of attempts) {
+    const res = await fetch(endpoint, {
+      headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json, audio/*, */*' }
+    });
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      let errMsg = `API HTTP ${res.status}`;
+      try {
+        const j = JSON.parse(errText);
+        errMsg = j?.error || j?.message || j?.msg || errMsg;
+      } catch {
+        if (errText) errMsg = `${errMsg}: ${errText.slice(0, 120)}`;
+      }
+      lastErr = errMsg;
+      continue;
+    }
+
+    // Case 1: Raw audio stream
+    if (ct.includes('audio/') || ct.includes('application/octet-stream')) {
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length) return { buf, contentType: ct };
+      lastErr = 'Empty audio stream';
+      continue;
+    }
+
+    // Case 2: JSON with download URL
+    const json = await res.json().catch(() => null);
+    const dlUrl = findDownloadUrl(json);
+    if (!dlUrl) {
+      lastErr = json?.error || json?.message || 'Download link not found in API response';
+      console.log('[song] savetube response:', JSON.stringify(json).slice(0, 400));
+      continue;
+    }
+
+    const dlRes = await fetch(dlUrl, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+    if (!dlRes.ok) {
+      lastErr = `Download HTTP ${dlRes.status}`;
+      continue;
+    }
+    const dlCt = (dlRes.headers.get('content-type') || '').toLowerCase();
+    const buf = Buffer.from(await dlRes.arrayBuffer());
+    if (!buf.length) {
+      lastErr = 'Empty audio file';
+      continue;
+    }
+
+    return { buf, contentType: dlCt };
   }
 
-  // Case 2: API returned JSON with download URL
-  const json = await res.json().catch(() => null);
-  const dlUrl = findDownloadUrl(json);
-  if (!dlUrl) {
-    console.log('[song] savetube response:', JSON.stringify(json).slice(0, 500));
-    throw new Error('Download link not found in API response');
-  }
-
-  const dlRes = await fetch(dlUrl, { headers: { 'User-Agent': 'Mozilla/5.0' } });
-  if (!dlRes.ok) throw new Error(`Download HTTP ${dlRes.status}`);
-  const dlCt = (dlRes.headers.get('content-type') || '').toLowerCase();
-  const buf = Buffer.from(await dlRes.arrayBuffer());
-  if (!buf.length) throw new Error('Empty audio file');
-
-  return { buf, contentType: dlCt };
+  throw new Error(lastErr);
 }
 
 export default {
@@ -213,7 +242,6 @@ export default {
   alias: ['play', 'music', 'mp3', 'ytmp3'],
   desc: 'Search and download YouTube songs as Audio, Document, or Voice Note',
 
-  // Strictly handles 1 / 2 / 3 ONLY when replying directly to an active .song card
   onRawMessage: async (sock, m, inst) => {
     try {
       if (!m?.message || m.key?.remoteJid === 'status@broadcast') return;
@@ -268,7 +296,7 @@ export default {
       await sock
         .sendMessage(
           m.key.remoteJid,
-          { text: `❌ *Download Failed*\n${e?.message || 'Unable to fetch the audio stream. Please try again.'}` },
+          { text: `❌ *Download Failed*\n${e?.message || 'Unable to fetch the audio stream.'}` },
           { quoted: m }
         )
         .catch(() => {});
