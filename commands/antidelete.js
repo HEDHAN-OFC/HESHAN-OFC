@@ -11,7 +11,8 @@ function getCache(inst) {
 function cacheMessage(inst, m) {
   const id = m?.key?.id;
   if (!id || !m?.message) return;
-  if (m.message.protocolMessage) return;
+  const inner = m.message?.ephemeralMessage?.message || m.message;
+  if (inner?.protocolMessage) return;
 
   const cache = getCache(inst);
   cache.set(id, {
@@ -48,25 +49,17 @@ async function streamToBuffer(stream) {
 
 function unwrapMessage(raw) {
   let msg = raw;
-  if (msg?.ephemeralMessage) msg = msg.ephemeralMessage.message;
-  if (msg?.viewOnceMessage) msg = msg.viewOnceMessage.message;
-  if (msg?.viewOnceMessageV2) msg = msg.viewOnceMessageV2.message;
-  if (msg?.viewOnceMessageV2Extension) msg = msg.viewOnceMessageV2Extension.message;
+  for (let i = 0; i < 4; i++) {
+    if (msg?.ephemeralMessage?.message) msg = msg.ephemeralMessage.message;
+    else if (msg?.viewOnceMessage?.message) msg = msg.viewOnceMessage.message;
+    else if (msg?.viewOnceMessageV2?.message) msg = msg.viewOnceMessageV2.message;
+    else if (msg?.viewOnceMessageV2Extension?.message) msg = msg.viewOnceMessageV2Extension.message;
+    else break;
+  }
   return msg;
 }
 
-function isViewOnceMsg(raw) {
-  if (!raw) return false;
-  if (raw.viewOnceMessage || raw.viewOnceMessageV2 || raw.viewOnceMessageV2Extension) return true;
-  const inner = raw.ephemeralMessage?.message || raw;
-  return Boolean(
-    inner?.imageMessage?.viewOnce ||
-    inner?.videoMessage?.viewOnce ||
-    inner?.audioMessage?.viewOnce
-  );
-}
-
-async function forwardRecovered(sock, targetJid, rawMsg, header, quoted) {
+async function sendRecovered(sock, targetJid, rawMsg, header, quoted) {
   const msg = unwrapMessage(rawMsg);
   if (!msg) return false;
 
@@ -128,27 +121,26 @@ async function forwardRecovered(sock, targetJid, rawMsg, header, quoted) {
 
 export default {
   name: 'antidelete',
-  alias: ['anti', 'vv', 'antiviewonce'],
-  desc: 'Anti-Delete & Anti-View-Once පාලනය කරන්න',
+  alias: ['antidel', 'ad'],
+  desc: 'Anti-Delete පාලනය කරන්න',
 
   settingsSchema: {
-    section: 'Anti-Delete & View-Once',
+    section: 'Anti-Delete',
     fields: [
       { key: 'antiDelete', label: 'Anti-Delete Messages', type: 'toggle', default: true },
-      { key: 'antiViewOnce', label: 'Auto Anti-View-Once', type: 'toggle', default: true },
       {
-        key: 'antiTarget',
-        label: 'Recovered Message Destination',
+        key: 'antiDeleteTarget',
+        label: 'Deleted Message Destination',
         type: 'select',
         default: 'inbox',
         options: [
           { value: 'inbox', label: 'My Inbox (Bot Self-Chat)' },
-          { value: 'from', label: 'Same Chat (Where it happened)' }
+          { value: 'from', label: 'Same Chat (Where it was deleted)' }
         ]
       },
       {
-        key: 'antiScope',
-        label: 'Active Chat Scope',
+        key: 'antiDeleteScope',
+        label: 'Anti-Delete Chat Scope',
         type: 'select',
         default: 'all',
         options: [
@@ -166,14 +158,12 @@ export default {
       const from = m.key.remoteJid;
       const s = inst.settings || {};
 
-      // Unwrap ephemeral if needed before checking protocolMessage
       const inner = m.message?.ephemeralMessage?.message || m.message;
       const protoMsg = inner?.protocolMessage;
 
-      // 1) Handle Deleted Message (REVOKE = 0 or 'REVOKE')
       if (protoMsg && (protoMsg.type === 0 || protoMsg.type === 'REVOKE')) {
         if (s.antiDelete === false) return;
-        if (!allowScope(s.antiScope || 'all', from)) return;
+        if (!allowScope(s.antiDeleteScope || 'all', from)) return;
 
         const targetId = protoMsg.key?.id;
         const cached = targetId ? getCache(inst).get(targetId) : null;
@@ -181,35 +171,19 @@ export default {
 
         const senderJid = m.key.participant || protoMsg.key?.participant || from;
         const senderNum = String(senderJid).split('@')[0].split(':')[0];
-        const destJid = resolveTargetJid(sock, s.antiTarget || 'inbox', from);
+        const destJid = resolveTargetJid(sock, s.antiDeleteTarget || 'inbox', from);
         const header =
           `🗑️ *ANTI-DELETE DETECTED*\n` +
           `👤 From: +${senderNum}${cached.pushName ? ` (${cached.pushName})` : ''}\n` +
           `💬 Chat: ${from.endsWith('@g.us') ? 'Group' : 'Inbox'}`;
 
-        await forwardRecovered(sock, destJid, cached.message, header, destJid === from ? m : null);
+        await sendRecovered(sock, destJid, cached.message, header, destJid === from ? m : null);
         return;
       }
 
-      // 2) Cache incoming messages (including own messages so self-testing works too)
       cacheMessage(inst, m);
-
-      // 3) Auto Anti-View-Once
-      if (s.antiViewOnce !== false && !m.key.fromMe && isViewOnceMsg(m.message)) {
-        if (!allowScope(s.antiScope || 'all', from)) return;
-
-        const senderJid = m.key.participant || from;
-        const senderNum = String(senderJid).split('@')[0].split(':')[0];
-        const destJid = resolveTargetJid(sock, s.antiTarget || 'inbox', from);
-        const header =
-          `👁️ *ANTI-VIEW-ONCE RECOVERED*\n` +
-          `👤 From: +${senderNum}${m.pushName ? ` (${m.pushName})` : ''}\n` +
-          `💬 Chat: ${from.endsWith('@g.us') ? 'Group' : 'Inbox'}`;
-
-        await forwardRecovered(sock, destJid, m.message, header, destJid === from ? m : null);
-      }
     } catch (e) {
-      console.error(`[${inst.sessionId}] anti error:`, e?.message || e);
+      console.error(`[${inst.sessionId}] antidelete error:`, e?.message || e);
     }
   },
 
@@ -218,14 +192,6 @@ export default {
     const s = inst.settings;
     const [sub, val] = ctx.args.map((x) => String(x || '').toLowerCase());
 
-    let msg = m.message;
-    if (msg?.ephemeralMessage) msg = msg.ephemeralMessage.message;
-    const quoted = msg?.extendedTextMessage?.contextInfo?.quotedMessage;
-    if (quoted && !sub) {
-      const ok = await forwardRecovered(sock, ctx.from, quoted, '👁️ *VIEW-ONCE UNLOCKED*', m);
-      if (ok) return;
-    }
-
     if (sub === 'on' || sub === 'off') {
       if (!ctx.isOwner) return ctx.reply('❌ Owner විතරයි මේක වෙනස් කරන්න පුළුවන්.');
       s.antiDelete = sub === 'on';
@@ -233,39 +199,29 @@ export default {
       return ctx.reply(`✅ Anti-Delete → *${sub.toUpperCase()}* (Saved)`);
     }
 
-    if (sub === 'vv' && ['on', 'off'].includes(val)) {
-      if (!ctx.isOwner) return ctx.reply('❌ Owner විතරයි මේක වෙනස් කරන්න පුළුවන්.');
-      s.antiViewOnce = val === 'on';
-      await saveSettings(s, inst.sessionId);
-      return ctx.reply(`✅ Anti-View-Once → *${val.toUpperCase()}* (Saved)`);
-    }
-
     if (sub === 'target' && ['inbox', 'from'].includes(val)) {
       if (!ctx.isOwner) return ctx.reply('❌ Owner විතරයි මේක වෙනස් කරන්න පුළුවන්.');
-      s.antiTarget = val;
+      s.antiDeleteTarget = val;
       await saveSettings(s, inst.sessionId);
-      return ctx.reply(`✅ Send Destination → *${val.toUpperCase()}* (Saved)`);
+      return ctx.reply(`✅ Anti-Delete Destination → *${val.toUpperCase()}* (Saved)`);
     }
 
     if (sub === 'scope' && ['all', 'inbox', 'group'].includes(val)) {
       if (!ctx.isOwner) return ctx.reply('❌ Owner විතරයි මේක වෙනස් කරන්න පුළුවන්.');
-      s.antiScope = val;
+      s.antiDeleteScope = val;
       await saveSettings(s, inst.sessionId);
-      return ctx.reply(`✅ Chat Scope → *${val.toUpperCase()}* (Saved)`);
+      return ctx.reply(`✅ Anti-Delete Scope → *${val.toUpperCase()}* (Saved)`);
     }
 
     await ctx.reply(
-      `*🛡️ ANTI-DELETE & VIEW-ONCE*\n\n` +
-      `🗑️ Anti-Delete    : ${s.antiDelete !== false ? 'ON ✅' : 'OFF ❌'}\n` +
-      `👁️ Anti-View-Once : ${s.antiViewOnce !== false ? 'ON ✅' : 'OFF ❌'}\n` +
-      `📨 Send To        : ${(s.antiTarget || 'inbox').toUpperCase()}\n` +
-      `📂 Chat Scope     : ${(s.antiScope || 'all').toUpperCase()}\n\n` +
-      `*Commands:*\n` +
+      `*🗑️ ANTI-DELETE*\n\n` +
+      `• Status : ${s.antiDelete !== false ? 'ON ✅' : 'OFF ❌'}\n` +
+      `• Send To: ${(s.antiDeleteTarget || 'inbox').toUpperCase()}\n` +
+      `• Scope  : ${(s.antiDeleteScope || 'all').toUpperCase()}\n\n` +
+      `*Usage:*\n` +
       `• ${ctx.prefix}antidelete on/off\n` +
-      `• ${ctx.prefix}antidelete vv on/off\n` +
       `• ${ctx.prefix}antidelete target inbox/from\n` +
-      `• ${ctx.prefix}antidelete scope all/inbox/group\n` +
-      `• Reply to View-Once with ${ctx.prefix}vv`
+      `• ${ctx.prefix}antidelete scope all/inbox/group`
     );
   }
 };
