@@ -7,8 +7,8 @@ const MAX_SESSIONS = 100;
 const GLOBAL_SESSIONS = new Map();
 
 function getSongSessions(inst) {
-  if (inst && inst._songSessions) return inst._songSessions;
-  if (!inst._songSessions) inst._songSessions = GLOBAL_SESSIONS;
+  if (!inst) return GLOBAL_SESSIONS;
+  if (!inst._songSessions) inst._songSessions = new Map();
   return inst._songSessions;
 }
 
@@ -82,7 +82,8 @@ async function searchYouTube(query) {
   try {
     const apiRes = await fetchWithTimeout(
       `${API_ORIGIN}/api/v1/youtube/search?query=${encodeURIComponent(query)}&api_key=${encodeURIComponent(API_KEY)}`,
-      { headers: { 'User-Agent': 'Mozilla/5.0' } }, 15000
+      { headers: { 'User-Agent': 'Mozilla/5.0' } },
+      15000
     );
     if (apiRes.ok) {
       const j = await apiRes.json().catch(() => null);
@@ -133,18 +134,24 @@ async function searchYouTube(query) {
         };
       }
     }
-  } catch (e) { console.log('[song] search error:', e.message); }
+  } catch (e) {
+    console.log('[song] search error:', e.message);
+  }
   return null;
 }
 
 async function fetchOEmbed(ytUrl) {
   try {
     const res = await fetchWithTimeout(
-      `https://www.youtube.com/oembed?url=${encodeURIComponent(ytUrl)}&format=json`, {}, 10000
+      `https://www.youtube.com/oembed?url=${encodeURIComponent(ytUrl)}&format=json`,
+      {},
+      10000
     );
     if (!res.ok) return null;
     return await res.json();
-  } catch { return null; }
+  } catch {
+    return null;
+  }
 }
 
 function normalizeUrl(val) {
@@ -154,61 +161,106 @@ function normalizeUrl(val) {
   return null;
 }
 
+function isIgnoredUrl(u, key = '') {
+  const kl = String(key).toLowerCase();
+  return (
+    /ytimg\.com|youtube\.com\/watch|youtube\.com\/@|youtube\.com\/channel|youtu\.be\/|\.(jpg|jpeg|png|webp|gif|svg)(\?|$)/i.test(u) ||
+    kl.includes('thumb') ||
+    kl.includes('image') ||
+    kl.includes('avatar') ||
+    kl.includes('channel')
+  );
+}
+
 function findDownloadUrl(obj) {
   if (!obj || typeof obj !== 'object') return null;
-  const directCandidates = [
-    obj.download, obj.downloadUrl, obj.download_url, obj.dl_url, obj.url, obj.link,
-    obj.data?.download, obj.data?.downloadUrl, obj.data?.download_url, obj.data?.dl_url, obj.data?.url, obj.data?.link,
-    obj.result?.download, obj.result?.downloadUrl, obj.result?.download_url, obj.result?.dl_url, obj.result?.url, obj.result?.link,
-    obj.data?.audio, obj.result?.audio, obj.audio, obj.mp3, obj.data?.mp3
-  ];
-  for (const c of directCandidates) {
-    const u = normalizeUrl(c);
-    if (u && !/youtube\.com\/watch|youtu\.be\/|ytimg\.com|\.(jpg|jpeg|png|webp)(\?|$)/i.test(u)) return u;
-  }
-  const seen = new Set(); let found = null;
+
+  const preferred = [];
+  const fallback = [];
+  const seen = new Set();
+
   function walk(node) {
-    if (!node || typeof node !== 'object' || seen.has(node) || found) return;
+    if (!node || typeof node !== 'object' || seen.has(node)) return;
     seen.add(node);
-    if (Array.isArray(node)) { for (const item of node) walk(item); return; }
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
     for (const [k, v] of Object.entries(node)) {
       const kl = k.toLowerCase();
       if (typeof v === 'string') {
         const u = normalizeUrl(v);
-        if (!u) continue;
-        if (/ytimg\.com|youtube\.com\/watch|youtu\.be\/|\.(jpg|jpeg|png|webp|gif|svg)(\?|$)/i.test(u) || kl.includes('thumb') || kl.includes('image') || kl.includes('avatar')) continue;
-        if (kl.includes('download') || kl.includes('mp3') || kl.includes('audio') || kl.includes('dl') || kl.includes('url') || kl.includes('link')) { found = u; return; }
-      } else if (v && typeof v === 'object') walk(v);
+        if (!u || isIgnoredUrl(u, kl)) continue;
+        if (
+          kl.includes('download') ||
+          kl.includes('mp3') ||
+          kl.includes('audio') ||
+          kl.includes('dl') ||
+          kl.includes('link') ||
+          kl.includes('url') ||
+          kl.includes('file') ||
+          kl.includes('stream')
+        ) {
+          preferred.push(u);
+        } else {
+          fallback.push(u);
+        }
+      } else if (v && typeof v === 'object') {
+        walk(v);
+      }
     }
   }
+
   walk(obj);
-  return found;
+  return preferred[0] || fallback[0] || null;
 }
 
-// HANG WENA EKA FIX KARAPU THANAMA MEKA
-// File eka server ekata download karanne na, URL eka kelinma WhatsApp ekata yawanawa
 async function fetchMp3Audio(ytUrl) {
-  const endpoint = `${YT_MP3_API}?url=${encodeURIComponent(ytUrl)}&quality=128kbps&api_key=${encodeURIComponent(API_KEY)}`;
+  const qualities = ['320kbps', '128kbps'];
+  let lastDebug = 'No response';
 
-  const res = await fetchWithTimeout(endpoint, {
-    headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json, audio/*, */*' }
-  }, 90000);
+  for (const q of qualities) {
+    const endpoint = `${YT_MP3_API}?url=${encodeURIComponent(ytUrl)}&quality=${encodeURIComponent(q)}&api_key=${encodeURIComponent(API_KEY)}`;
+    try {
+      const res = await fetchWithTimeout(
+        endpoint,
+        { headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json, audio/*, */*' } },
+        60000
+      );
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
 
-  const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.ok && (ct.includes('audio/') || ct.includes('application/octet-stream'))) {
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (buf.length) return { media: buf, mime: 'audio/mpeg', isUrl: false };
+        lastDebug = `HTTP ${res.status} empty audio stream`;
+        continue;
+      }
 
-  if (ct.includes('audio/') || ct.includes('application/octet-stream')) {
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (!buf.length) throw new Error('Empty audio stream');
-    return { media: buf, mime: 'audio/mpeg', isUrl: false };
+      const rawText = await res.text().catch(() => '');
+      let json = null;
+      try {
+        json = JSON.parse(rawText);
+      } catch {}
+
+      console.log(`[song] API (${q}) HTTP ${res.status}:`, rawText.slice(0, 500));
+
+      if (!res.ok) {
+        lastDebug = `HTTP ${res.status} (${q}): ${json?.error || json?.message || rawText.slice(0, 140)}`;
+        continue;
+      }
+
+      const dlUrl = findDownloadUrl(json);
+      if (dlUrl) {
+        return { media: dlUrl, mime: 'audio/mpeg', isUrl: true };
+      }
+
+      lastDebug = `No link in response (${q}): ${rawText.slice(0, 160)}`;
+    } catch (err) {
+      lastDebug = err?.name === 'AbortError' ? `Timeout (${q})` : (err?.message || 'Fetch error');
+    }
   }
 
-  const json = await res.json().catch(() => null);
-  console.log('[song] API JSON:', JSON.stringify(json).slice(0, 800));
-
-  const dlUrl = findDownloadUrl(json);
-  if (!dlUrl) throw new Error(json?.error || json?.message || 'Download link not found');
-
-  return { media: dlUrl, mime: 'audio/mpeg', isUrl: true };
+  throw new Error(lastDebug);
 }
 
 export default {
@@ -229,6 +281,7 @@ export default {
       const sessions = getSongSessions(inst);
       const session = sessions.get(stanzaId) || GLOBAL_SESSIONS.get(stanzaId);
       if (!session) return;
+
       if (Date.now() - session.createdAt > SESSION_TTL_MS) {
         sessions.delete(stanzaId);
         GLOBAL_SESSIONS.delete(stanzaId);
@@ -237,7 +290,7 @@ export default {
 
       const from = m.key.remoteJid;
       await sock.sendMessage(from, { react: { text: '⬇️', key: m.key } }).catch(() => {});
-      await sock.sendMessage(from, { text: '⏳ *Downloading...*\nThawa tikak inna, song eka enawa...' }, { quoted: m }).catch(() => {});
+      await sock.sendMessage(from, { text: '⏳ *Downloading...*\nPlease wait a moment.' }, { quoted: m }).catch(() => {});
 
       const result = await fetchMp3Audio(session.url);
       const safeName = sanitizeFilename(session.title);
@@ -246,7 +299,16 @@ export default {
       if (txt === '1') {
         await sock.sendMessage(from, { audio: audioSource, mimetype: result.mime, ptt: false }, { quoted: m });
       } else if (txt === '2') {
-        await sock.sendMessage(from, { document: audioSource, mimetype: result.mime, fileName: `${safeName}.mp3`, caption: `🎵 *${session.title}*\n👤 ${session.author}` }, { quoted: m });
+        await sock.sendMessage(
+          from,
+          {
+            document: audioSource,
+            mimetype: result.mime,
+            fileName: `${safeName}.mp3`,
+            caption: `🎵 *${session.title}*\n👤 ${session.author}`
+          },
+          { quoted: m }
+        );
       } else if (txt === '3') {
         await sock.sendMessage(from, { audio: audioSource, mimetype: result.mime, ptt: true }, { quoted: m });
       }
@@ -255,23 +317,46 @@ export default {
     } catch (e) {
       console.error(`[${inst?.sessionId}] song reply error:`, e?.message || e);
       await sock.sendMessage(m.key.remoteJid, { react: { text: '❌', key: m.key } }).catch(() => {});
-      await sock.sendMessage(m.key.remoteJid, { text: `❌ *Download Failed*\n${e?.message || 'Unable to fetch the audio stream.'}` }, { quoted: m }).catch(() => {});
+      await sock
+        .sendMessage(
+          m.key.remoteJid,
+          { text: `❌ *Download Failed*\n${e?.message || 'Unable to fetch the audio stream.'}` },
+          { quoted: m }
+        )
+        .catch(() => {});
     }
   },
 
   run: async (sock, m, ctx) => {
     const query = ctx.text.trim();
     if (!query) {
-      return ctx.reply(`🎵 *SONG DOWNLOADER*\n──────────────────\nPlease provide a song name or YouTube link.\n\n*Example:*\n• ${ctx.prefix}song Faded 【entity-Alan Walker¦canonical_name=Alan Walker】\n• ${ctx.prefix}song https://youtu.be/dQw4w9WgXcQ`);
+      return ctx.reply(
+        `🎵 *SONG DOWNLOADER*\n` +
+        `──────────────────\n` +
+        `Please provide a song name or YouTube link.\n\n` +
+        `*Example:*\n` +
+        `• ${ctx.prefix}song Faded Alan Walker\n` +
+        `• ${ctx.prefix}song https://youtu.be/dQw4w9WgXcQ`
+      );
     }
+
     await sock.sendMessage(ctx.from, { react: { text: '🔍', key: m.key } }).catch(() => {});
+
     try {
       const videoId = extractVideoId(query);
       let ytData = null;
+
       if (videoId) {
         const ytUrl = `https://www.youtube.com/watch?v=${videoId}`;
         const meta = await fetchOEmbed(ytUrl);
-        ytData = { videoId, url: ytUrl, title: meta?.title || 'YouTube Audio', author: meta?.author_name || 'YouTube', duration: 'N/A', thumbnail: meta?.thumbnail_url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` };
+        ytData = {
+          videoId,
+          url: ytUrl,
+          title: meta?.title || 'YouTube Audio',
+          author: meta?.author_name || 'YouTube',
+          duration: 'N/A',
+          thumbnail: meta?.thumbnail_url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`
+        };
       } else {
         ytData = await searchYouTube(query);
         if (!ytData) {
@@ -279,20 +364,46 @@ export default {
           return ctx.reply('❌ *No Results Found*\nTry searching with a different song name.');
         }
       }
-      const caption = `🎵 *SONG DOWNLOADER*\n──────────────────\n📌 *Title:* ${ytData.title}\n👤 *Artist:* ${ytData.author}\n⏱️ *Duration:* ${ytData.duration}\n──────────────────\n*Reply with a number:*\n\n1️⃣ ➥ Audio\n2️⃣ ➥ Document\n3️⃣ ➥ Voice Note\n──────────────────\n_Reply directly to this message_`;
+
+      const caption =
+        `🎵 *SONG DOWNLOADER*\n` +
+        `──────────────────\n` +
+        `📌 *Title:* ${ytData.title}\n` +
+        `👤 *Artist:* ${ytData.author}\n` +
+        `⏱️ *Duration:* ${ytData.duration}\n` +
+        `──────────────────\n` +
+        `*Reply with a number:*\n\n` +
+        `1️⃣ ➥ Audio\n` +
+        `2️⃣ ➥ Document\n` +
+        `3️⃣ ➥ Voice Note\n` +
+        `──────────────────\n` +
+        `_Reply directly to this message_`;
+
       let sent = null;
       if (ytData.thumbnail) {
-        sent = await sock.sendMessage(ctx.from, { image: { url: ytData.thumbnail }, caption }, { quoted: m }).catch(() => null);
+        sent = await sock
+          .sendMessage(ctx.from, { image: { url: ytData.thumbnail }, caption }, { quoted: m })
+          .catch(() => null);
       }
-      if (!sent) sent = await sock.sendMessage(ctx.from, { text: caption }, { quoted: m });
+      if (!sent) {
+        sent = await sock.sendMessage(ctx.from, { text: caption }, { quoted: m });
+      }
 
       if (sent?.key?.id) {
         const sessions = getSongSessions(ctx.inst);
-        const data = { url: ytData.url, title: ytData.title, author: ytData.author, duration: ytData.duration, thumbnail: ytData.thumbnail, createdAt: Date.now() };
+        const data = {
+          url: ytData.url,
+          title: ytData.title,
+          author: ytData.author,
+          duration: ytData.duration,
+          thumbnail: ytData.thumbnail,
+          createdAt: Date.now()
+        };
         sessions.set(sent.key.id, data);
         GLOBAL_SESSIONS.set(sent.key.id, data);
         if (sessions.size > MAX_SESSIONS) sessions.delete(sessions.keys().next().value);
       }
+
       await sock.sendMessage(ctx.from, { react: { text: '🎵', key: m.key } }).catch(() => {});
     } catch (e) {
       console.log('[song] run error:', e);
