@@ -8,12 +8,19 @@ const VV_EMOJIS = new Set(
   ].map((e) => e.replace(/\uFE0F/g, ''))
 );
 
-// Module-level state (ctx.inst නැති වුනත් වැඩ කරන්න)
+const MEDIA_KEYS = ['imageMessage', 'videoMessage', 'audioMessage'];
+
 const state = {
   settings: { antiViewOnce: true, vvTarget: 'inbox', vvScope: 'all' },
-  cache: new Map(),   // msgId -> { viewOnce, ts }
-  done: new Set(),    // auto-unlock කළ msgId (double dispatch වළක්වන්න)
-  inst: null
+  cache: new Map(), // msgId -> { content, type, obj, isViewOnce, ts }
+  seen: new Map(),  // msgId -> short summary (debug)
+  done: new Set(),  // processed ids (dedupe)
+  inst: null,
+  rawCalls: 0
+};
+
+const trim = (map, max) => {
+  while (map.size > max) map.delete(map.keys().next().value);
 };
 
 const getSettings = (inst) => {
@@ -42,42 +49,65 @@ const botJid = (sock, fallback) => {
   return num ? `${num}@s.whatsapp.net` : fallback;
 };
 
-function unwrapAll(raw) {
-  let msg = raw;
-  for (let i = 0; i < 6; i++) {
-    if (!msg || typeof msg !== 'object') break;
-    if (msg.deviceSentMessage?.message) msg = msg.deviceSentMessage.message;
-    else if (msg.ephemeralMessage?.message) msg = msg.ephemeralMessage.message;
-    else if (msg.documentWithCaptionMessage?.message) msg = msg.documentWithCaptionMessage.message;
-    else break;
-  }
-  return msg;
-}
-
-function extractViewOnce(raw, depth = 0) {
-  if (!raw || typeof raw !== 'object' || depth > 6) return null;
-  if (raw.viewOnceMessageV2?.message) return raw.viewOnceMessageV2.message;
-  if (raw.viewOnceMessage?.message) return raw.viewOnceMessage.message;
-  if (raw.viewOnceMessageV2Extension?.message) return raw.viewOnceMessageV2Extension.message;
-  if (raw.ephemeralMessage?.message) return extractViewOnce(raw.ephemeralMessage.message, depth + 1);
-  if (raw.deviceSentMessage?.message) return extractViewOnce(raw.deviceSentMessage.message, depth + 1);
-  if (raw.imageMessage?.viewOnce || raw.videoMessage?.viewOnce || raw.audioMessage?.viewOnce) return raw;
-  return null;
-}
-
-const getMedia = (vo) => {
-  if (vo?.imageMessage) return { type: 'image', obj: vo.imageMessage };
-  if (vo?.videoMessage) return { type: 'video', obj: vo.videoMessage };
-  if (vo?.audioMessage) return { type: 'audio', obj: vo.audioMessage };
-  return null;
-};
-
 const hasMediaInfo = (obj) => Boolean(obj?.mediaKey && (obj?.url || obj?.directPath));
 
-function cacheViewOnce(id, viewOnce) {
-  if (!id || !viewOnce || state.cache.has(id)) return;
-  state.cache.set(id, { viewOnce, ts: Date.now() });
-  if (state.cache.size > 200) state.cache.delete(state.cache.keys().next().value);
+// Unwrap every known wrapper and report whether a view-once wrapper was passed
+function unwrapContent(raw) {
+  let msg = raw;
+  let viewOnce = false;
+  for (let i = 0; i < 8; i++) {
+    if (!msg || typeof msg !== 'object') break;
+    if (msg.viewOnceMessageV2?.message) { msg = msg.viewOnceMessageV2.message; viewOnce = true; }
+    else if (msg.viewOnceMessage?.message) { msg = msg.viewOnceMessage.message; viewOnce = true; }
+    else if (msg.viewOnceMessageV2Extension?.message) { msg = msg.viewOnceMessageV2Extension.message; viewOnce = true; }
+    else if (msg.ephemeralMessage?.message) msg = msg.ephemeralMessage.message;
+    else if (msg.deviceSentMessage?.message) msg = msg.deviceSentMessage.message;
+    else if (msg.documentWithCaptionMessage?.message) msg = msg.documentWithCaptionMessage.message;
+    else if (msg.editedMessage?.message) msg = msg.editedMessage.message;
+    else break;
+  }
+  return { content: msg, viewOnce };
+}
+
+function parseMedia(raw) {
+  const { content, viewOnce } = unwrapContent(raw);
+  if (!content || typeof content !== 'object') return null;
+  for (const key of MEDIA_KEYS) {
+    const obj = content[key];
+    if (obj) {
+      return {
+        content,
+        type: key.replace('Message', ''),
+        obj,
+        isViewOnce: viewOnce || Boolean(obj.viewOnce)
+      };
+    }
+  }
+  return null;
+}
+
+function getText(raw) {
+  const { content } = unwrapContent(raw);
+  return content?.conversation || content?.extendedTextMessage?.text || '';
+}
+
+// Cache every incoming media message (with its original media key)
+function remember(m) {
+  const id = m?.key?.id;
+  if (!id) return null;
+  const msg = m.message;
+  const keys = msg && typeof msg === 'object' ? Object.keys(msg).join(',') : 'none';
+  state.seen.set(id, `${keys}${m.messageStubType ? ` stub:${m.messageStubType}` : ''}`);
+  trim(state.seen, 150);
+
+  const media = parseMedia(msg);
+  if (media && hasMediaInfo(media.obj) && !state.cache.has(id)) {
+    state.cache.set(id, { ...media, ts: Date.now() });
+    trim(state.cache, 300);
+  } else if (media?.isViewOnce && !hasMediaInfo(media.obj)) {
+    console.error(`[vv] view-once ${id} arrived WITHOUT media key/url (cannot be cached)`);
+  }
+  return media;
 }
 
 async function streamToBuffer(stream) {
@@ -86,29 +116,32 @@ async function streamToBuffer(stream) {
   return Buffer.concat(chunks);
 }
 
-async function downloadVvBuffer(sock, payload, mediaObj, mediaType) {
-  // 1) Direct stream download
+async function downloadBuffer(sock, payload, obj, type) {
+  let firstErr = null;
   try {
-    const stream = await downloadContentFromMessage(mediaObj, mediaType);
+    const stream = await downloadContentFromMessage(obj, type);
     const buf = await streamToBuffer(stream);
     if (buf?.length > 0) return buf;
-  } catch {}
+  } catch (e) {
+    firstErr = e;
+  }
 
-  // 2) Fallback: downloadMediaMessage (reupload සහිතව)
-  const buf = await downloadMediaMessage(
-    payload,
-    'buffer',
-    {},
-    { logger: console, reuploadRequest: sock.updateMediaMessage }
-  );
-  if (!buf || buf.length === 0) throw new Error('Empty media buffer');
-  return buf;
+  try {
+    const buf = await downloadMediaMessage(
+      payload,
+      'buffer',
+      {},
+      { logger: console, reuploadRequest: sock.updateMediaMessage }
+    );
+    if (buf?.length > 0) return buf;
+    throw new Error('Empty media buffer');
+  } catch (e) {
+    throw new Error(`Download failed (${e?.message || e}${firstErr ? ` | direct: ${firstErr.message}` : ''})`);
+  }
 }
 
-async function dispatchViewOnce({ sock, m, from, settings, viewOnce, stanzaId, participant, isAuto }) {
-  const media = getMedia(viewOnce);
-  if (!media) return false;
-  const { type: mediaType, obj: mediaObj } = media;
+async function dispatchMedia({ sock, m, from, settings, entry, stanzaId, participant, isAuto }) {
+  const { type, obj, content } = entry;
 
   if (!isAuto) sock.sendMessage(from, { react: { text: '⏳', key: m.key } }).catch(() => {});
 
@@ -118,16 +151,16 @@ async function dispatchViewOnce({ sock, m, from, settings, viewOnce, stanzaId, p
       id: stanzaId || m.key.id,
       participant: participant || m.key.participant || from
     },
-    message: { ...viewOnce }
+    message: { ...content }
   };
 
-  const buffer = await downloadVvBuffer(sock, payload, mediaObj, mediaType);
+  const buffer = await downloadBuffer(sock, payload, obj, type);
 
   const dest = settings.vvTarget === 'from' ? 'from' : 'inbox';
   const targetJid = dest === 'from' ? from : botJid(sock, from);
   const senderJid = participant || m.key.participant || from;
   const senderNum = String(senderJid).split('@')[0].split(':')[0];
-  const isGroup = from.endsWith('@g.us');
+  const isGroup = String(from).endsWith('@g.us');
 
   const header =
     `👁️ *UNLOCKED VIEW-ONCE*\n` +
@@ -136,17 +169,17 @@ async function dispatchViewOnce({ sock, m, from, settings, viewOnce, stanzaId, p
     `📍 Sent To: ${dest === 'inbox' ? 'My Inbox' : 'Same Chat'}`;
 
   const opt = targetJid === from ? { quoted: m } : {};
-  const cap = mediaObj.caption ? `${header}\n\n${mediaObj.caption}` : header;
+  const cap = obj.caption ? `${header}\n\n${obj.caption}` : header;
 
-  if (mediaType === 'image') {
+  if (type === 'image') {
     await sock.sendMessage(targetJid, { image: buffer, caption: cap }, opt);
-  } else if (mediaType === 'video') {
+  } else if (type === 'video') {
     await sock.sendMessage(targetJid, { video: buffer, caption: cap }, opt);
   } else {
     await sock.sendMessage(targetJid, { text: header }, opt);
     await sock.sendMessage(
       targetJid,
-      { audio: buffer, mimetype: mediaObj.mimetype || 'audio/mp4', ptt: Boolean(mediaObj.ptt) },
+      { audio: buffer, mimetype: obj.mimetype || 'audio/mp4', ptt: Boolean(obj.ptt) },
       opt
     );
   }
@@ -157,102 +190,122 @@ async function dispatchViewOnce({ sock, m, from, settings, viewOnce, stanzaId, p
   return true;
 }
 
-async function processQuotedViewOnce(sock, m, from, settings) {
-  const raw = unwrapAll(m.message);
+function buildNotFoundText(sock, stanzaId) {
+  const seenInfo = stanzaId ? state.seen.get(stanzaId) : null;
+  return (
+    `❌ Original view-once media was not found in the cache.\n\n` +
+    `Reason: WhatsApp removes the media key from replies, so the bot must receive the ORIGINAL message live while it is running.\n\n` +
+    `*Debug*\n` +
+    `• Hook: ${sock.__vvHooked ? 'ON' : 'OFF'}\n` +
+    `• Messages seen: ${state.seen.size}\n` +
+    `• Cache size: ${state.cache.size}\n` +
+    `• Target message seen: ${seenInfo ? `yes (content: ${seenInfo})` : 'no'}\n\n` +
+    `Send a NEW view-once, then reply to it with .vv. If it still fails, send me these Debug lines.`
+  );
+}
+
+async function processQuoted(sock, m, from, settings) {
+  const { content } = unwrapContent(m.message);
   const ctxInfo =
-    raw?.extendedTextMessage?.contextInfo ||
-    raw?.imageMessage?.contextInfo ||
-    raw?.videoMessage?.contextInfo;
+    content?.extendedTextMessage?.contextInfo ||
+    content?.imageMessage?.contextInfo ||
+    content?.videoMessage?.contextInfo;
   if (!ctxInfo) return false;
 
   const stanzaId = ctxInfo.stanzaId;
+  let entry = stanzaId ? state.cache.get(stanzaId) : null;
 
-  // Cache එකට මුල් තැන (quoted copy එකේ media key අයින් කරලා තියෙන නිසා)
-  let viewOnce = stanzaId ? state.cache.get(stanzaId)?.viewOnce : null;
-
-  // Cache එකේ නැත්නම් quoted එකේම media info තියෙනවද බලනවා
-  if (!viewOnce) {
-    const q = extractViewOnce(ctxInfo.quotedMessage);
-    const qm = getMedia(q);
-    if (qm && hasMediaInfo(qm.obj)) viewOnce = q;
-    else if (!q) return false; // view-once එකක් නෙවෙයි
+  // The cache always wins; the quoted copy is usually stripped of its media key
+  if (!entry) {
+    const q = parseMedia(ctxInfo.quotedMessage);
+    if (q && hasMediaInfo(q.obj)) {
+      entry = q;
+    } else if (q || !getText(ctxInfo.quotedMessage)) {
+      await sock.sendMessage(from, { text: buildNotFoundText(sock, stanzaId) }, { quoted: m });
+      return true;
+    } else {
+      return false; // replied to a normal text message
+    }
   }
 
-  if (!viewOnce) {
-    await sock.sendMessage(
-      from,
-      { text: '❌ මේ view-once එක bot එකට ආපු වෙලාවේ cache වෙලා නෑ. අලුතින් එන view-once එකකට reply කරන්න.' },
-      { quoted: m }
-    );
-    return true;
-  }
-
-  return dispatchViewOnce({
-    sock, m, from, settings, viewOnce, stanzaId,
+  return dispatchMedia({
+    sock, m, from, settings, entry, stanzaId,
     participant: ctxInfo.participant || from,
     isAuto: false
   });
 }
 
-// ප්‍රධාන handler: auto unlock + emoji trigger
 async function handleIncoming(sock, m, inst) {
   try {
     if (!m?.message || m.key?.remoteJid === 'status@broadcast') return;
     const from = m.key.remoteJid;
     const settings = getSettings(inst);
 
-    const viewOnce = extractViewOnce(m.message);
-    if (viewOnce) {
-      cacheViewOnce(m.key?.id, viewOnce);
+    const media = remember(m);
 
+    // A) Auto unlock for incoming view-once
+    if (media?.isViewOnce) {
+      const id = m.key?.id;
       if (
         settings.antiViewOnce !== false &&
         allowScope(settings.vvScope, from) &&
-        m.key?.id &&
-        !state.done.has(m.key.id)
+        id &&
+        !state.done.has(id) &&
+        state.cache.has(id)
       ) {
-        state.done.add(m.key.id);
-        if (state.done.size > 500) state.done.delete(state.done.values().next().value);
-        await dispatchViewOnce({
-          sock, m, from, settings, viewOnce,
-          stanzaId: m.key.id,
-          participant: m.key.participant || from,
-          isAuto: true
-        });
+        state.done.add(id);
+        trim(state.done, 600);
+        try {
+          await dispatchMedia({
+            sock, m, from, settings,
+            entry: state.cache.get(id),
+            stanzaId: id,
+            participant: m.key.participant || from,
+            isAuto: true
+          });
+        } catch (e) {
+          console.error('[vv] auto unlock failed:', e);
+        }
       }
       return;
     }
 
-    // Emoji reply on View-Once
-    const inner = unwrapAll(m.message);
-    const txt = inner?.conversation || inner?.extendedTextMessage?.text || '';
-    if (!VV_EMOJIS.has(normalizeEmoji(txt))) return;
+    // B) Emoji reply trigger
+    const txt = normalizeEmoji(getText(m.message));
+    if (!txt || !VV_EMOJIS.has(txt)) return;
 
     const key = `emoji:${m.key?.id}`;
     if (state.done.has(key)) return;
     state.done.add(key);
+    trim(state.done, 600);
 
-    await processQuotedViewOnce(sock, m, from, settings);
+    try {
+      await processQuoted(sock, m, from, settings);
+    } catch (e) {
+      console.error('[vv] emoji unlock failed:', e);
+      sock.sendMessage(from, { react: { text: '❌', key: m.key } }).catch(() => {});
+      sock.sendMessage(from, { text: `❌ VV Error: ${e?.message || e}` }, { quoted: m }).catch(() => {});
+    }
   } catch (e) {
-    console.error('vv error:', e);
-    sock.sendMessage(m.key.remoteJid, { text: `❌ VV: ${e?.message || e}` }).catch(() => {});
+    console.error('[vv] handler error:', e);
   }
 }
 
-// Loader එකෙන් ස්වාධීනව messages අහගෙන ඉන්න hook එක
+// Independent listener so caching works even if the loader never calls onRawMessage
 function ensureHook(sock, inst) {
   if (inst) state.inst = inst;
-  if (!sock || sock.__vvHooked) return;
+  if (!sock?.ev?.on || sock.__vvHooked) return;
   sock.__vvHooked = true;
   sock.ev.on('messages.upsert', ({ messages }) => {
     for (const m of messages || []) handleIncoming(sock, m, null);
   });
+  console.log('[vv] messages.upsert hook registered');
 }
 
 export default {
   name: 'vv',
   alias: ['viewonce', 'antivv'],
-  desc: 'View-Once unlock & Auto Anti-View-Once පාලනය කරන්න',
+  desc: 'Unlock view-once media and control Auto Anti-View-Once',
 
   settingsSchema: {
     section: 'Anti-View-Once',
@@ -276,8 +329,8 @@ export default {
     ]
   },
 
-  // Loader එක මේක call කරනවා නම් මෙතනින් hook එක register වෙනවා
   onRawMessage: async (sock, m, inst) => {
+    state.rawCalls++;
     ensureHook(sock, inst);
     await handleIncoming(sock, m, inst);
   },
@@ -298,40 +351,51 @@ export default {
       } catch {}
     };
 
-    // ctx.args නැත්නම් text එකෙන්ම parse කරනවා
     let args = ctx.args;
     if (!Array.isArray(args)) {
-      const inner = unwrapAll(m.message);
-      const body = inner?.conversation || inner?.extendedTextMessage?.text || '';
+      const body = getText(m.message);
       args = body.trim().split(/\s+/).slice(1);
     }
     const [sub, val] = args.map((x) => String(x || '').toLowerCase());
 
+    if (sub === 'debug') {
+      const last = [...state.seen.entries()].slice(-5)
+        .map(([id, k]) => `• ...${id.slice(-6)}: ${k}`).join('\n') || '• none';
+      return reply(
+        `*VV DEBUG*\n\n` +
+        `• Hook: ${sock.__vvHooked ? 'ON' : 'OFF'}\n` +
+        `• Loader onRawMessage calls: ${state.rawCalls}\n` +
+        `• Messages seen: ${state.seen.size}\n` +
+        `• Cached media: ${state.cache.size}\n\n` +
+        `*Last seen messages:*\n${last}`
+      );
+    }
+
     if (sub === 'on' || sub === 'off') {
-      if (!isOwner) return reply('❌ Owner විතරයි මේක වෙනස් කරන්න පුළුවන්.');
+      if (!isOwner) return reply('❌ Only the owner can change this setting.');
       settings.antiViewOnce = sub === 'on';
       await persist();
       return reply(`✅ Auto Anti-View-Once → *${sub.toUpperCase()}* (Saved)`);
     }
 
     if (sub === 'target' && ['inbox', 'from'].includes(val)) {
-      if (!isOwner) return reply('❌ Owner විතරයි මේක වෙනස් කරන්න පුළුවන්.');
+      if (!isOwner) return reply('❌ Only the owner can change this setting.');
       settings.vvTarget = val;
       await persist();
       return reply(`✅ View-Once Destination → *${val.toUpperCase()}* (Saved)`);
     }
 
     if (sub === 'scope' && ['all', 'inbox', 'group'].includes(val)) {
-      if (!isOwner) return reply('❌ Owner විතරයි මේක වෙනස් කරන්න පුළුවන්.');
+      if (!isOwner) return reply('❌ Only the owner can change this setting.');
       settings.vvScope = val;
       await persist();
       return reply(`✅ View-Once Scope → *${val.toUpperCase()}* (Saved)`);
     }
 
     try {
-      if (await processQuotedViewOnce(sock, m, from, settings)) return;
+      if (await processQuoted(sock, m, from, settings)) return;
     } catch (e) {
-      console.error('vv run error:', e);
+      console.error('[vv] run error:', e);
       sock.sendMessage(from, { react: { text: '❌', key: m.key } }).catch(() => {});
       return reply(`❌ VV Error: ${e?.message || e}`);
     }
@@ -342,10 +406,11 @@ export default {
       `• Send To : ${(settings.vvTarget || 'inbox').toUpperCase()}\n` +
       `• Scope   : ${(settings.vvScope || 'all').toUpperCase()}\n\n` +
       `*Usage:*\n` +
-      `• Reply to View-Once with ${prefix}vv or trigger emoji\n` +
+      `• Reply to a view-once with ${prefix}vv or a trigger emoji\n` +
       `• ${prefix}vv on/off\n` +
       `• ${prefix}vv target inbox/from\n` +
-      `• ${prefix}vv scope all/inbox/group`
+      `• ${prefix}vv scope all/inbox/group\n` +
+      `• ${prefix}vv debug`
     );
   }
 };
