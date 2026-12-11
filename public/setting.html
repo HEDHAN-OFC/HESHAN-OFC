@@ -27,15 +27,19 @@ h1{font-size:17px;font-weight:700;letter-spacing:-.2px}
 .stat-v{font-size:14px;font-weight:700;margin-top:4px;font-family:'JetBrains Mono',monospace}
 .sec{font-size:11px;text-transform:uppercase;letter-spacing:.8px;color:#fb7185;font-weight:700;margin:20px 0 6px}
 label{display:block;font-size:12.5px;color:var(--mut);margin:12px 0 6px;font-weight:500}
-input[type=text],input[type=tel],input[type=password],select{width:100%;padding:11px 13px;border-radius:11px;border:1px solid var(--bd);background:var(--bg);color:var(--tx);font-size:13.5px;font-family:inherit;outline:none;transition:border-color .2s,box-shadow .2s}
-input:focus,select:focus{border-color:var(--pri);box-shadow:0 0 0 3px rgba(225,29,72,.15)}
+input[type=text],input[type=tel],input[type=password],input[type=time],select,textarea{width:100%;padding:11px 13px;border-radius:11px;border:1px solid var(--bd);background:var(--bg);color:var(--tx);font-size:13.5px;font-family:inherit;outline:none;transition:border-color .2s,box-shadow .2s}
+textarea{resize:vertical;min-height:68px}
+input:focus,select:focus,textarea:focus{border-color:var(--pri);box-shadow:0 0 0 3px rgba(225,29,72,.15)}
 .toggle{display:flex;align-items:center;justify-content:space-between;background:var(--surface2);border:1px solid var(--bd);border-radius:12px;padding:12px 14px;margin-top:10px;font-size:13.5px;font-weight:500}
-.sw{position:relative;width:42px;height:24px;display:inline-block}
+.sw{position:relative;width:42px;height:24px;display:inline-block;flex-shrink:0}
 .sw input{opacity:0;width:0;height:0}
 .sl{position:absolute;inset:0;background:#272732;border-radius:999px;cursor:pointer;transition:.25s}
 .sl::before{content:'';position:absolute;height:18px;width:18px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.25s cubic-bezier(.22,1,.36,1)}
 .sw input:checked+.sl{background:var(--pri)}
 .sw input:checked+.sl::before{transform:translateX(18px)}
+.sw.sm{width:34px;height:20px}
+.sw.sm .sl::before{height:14px;width:14px}
+.sw.sm input:checked+.sl::before{transform:translateX(14px)}
 .btn{position:relative;overflow:hidden;width:100%;margin-top:16px;padding:11px 14px;border:0;border-radius:11px;background:linear-gradient(135deg,#f43f5e,var(--pri),var(--pri2));color:#fff;font-size:13.5px;font-weight:600;font-family:inherit;cursor:pointer;transition:transform .18s,box-shadow .2s}
 .btn::after{content:'';position:absolute;inset:0;background:linear-gradient(110deg,transparent 25%,rgba(255,255,255,.24) 50%,transparent 75%);transform:translateX(-120%);transition:transform .55s ease}
 .btn:hover::after{transform:translateX(120%)}
@@ -43,7 +47,20 @@ input:focus,select:focus{border-color:var(--pri);box-shadow:0 0 0 3px rgba(225,2
 .btn:active{transform:scale(.98)}
 .btn.alt{background:var(--surface2);color:var(--tx);border:1px solid var(--bd);box-shadow:none;margin-top:10px}
 .btn.alt:hover{border-color:var(--bd2);background:#1b1b24;box-shadow:none}
+.btn.sm{padding:8px 12px;font-size:12.5px;margin-top:10px}
 .grid-2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.tm-box{background:var(--surface2);border:1px solid var(--bd);border-radius:12px;padding:12px;margin-top:10px}
+.tm-list{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.tm-item{background:var(--bg);border:1px solid var(--bd);border-radius:10px;padding:10px 12px}
+.tm-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.tm-meta{font-family:'JetBrains Mono',monospace;font-size:12px;color:#fda4af;font-weight:600}
+.tm-body{font-size:12.5px;color:var(--tx);margin-top:6px;line-height:1.45;word-break:break-word}
+.tm-actions{display:flex;align-items:center;gap:6px;margin-top:8px;padding-top:8px;border-top:1px solid var(--bd)}
+.chip-btn{font-size:11px;font-weight:600;padding:4px 9px;border-radius:7px;border:1px solid var(--bd);background:var(--surface2);color:var(--tx);cursor:pointer}
+.chip-btn:hover{border-color:var(--bd2)}
+.chip-btn.del{color:#f87171;border-color:rgba(239,68,68,.25)}
+.read-more{width:100%;margin-top:8px;padding:7px;border-radius:8px;border:1px dashed var(--bd2);background:transparent;color:#fb7185;font-size:12px;font-weight:600;cursor:pointer}
+.read-more:hover{background:rgba(225,29,72,.08)}
 #msg{margin-top:14px;min-height:18px;font-size:12.5px;text-align:center}
 .hide{display:none!important}
 </style>
@@ -98,7 +115,35 @@ input:focus,select:focus{border-color:var(--pri);box-shadow:0 0 0 3px rgba(225,2
       <label class="sw" style="margin:0"><input type="checkbox" id="antiCall"><span class="sl"></span></label>
     </div>
 
-    <!-- All plugin settings auto-render here -->
+    <div class="sec">Daily Time Messages (SL Time)</div>
+    <div class="toggle">
+      <span>Enable Daily Time Messages</span>
+      <label class="sw" style="margin:0"><input type="checkbox" id="timeMsgEnabled"><span class="sl"></span></label>
+    </div>
+
+    <div class="tm-box">
+      <div class="grid-2">
+        <div>
+          <label style="margin-top:0">Target Number</label>
+          <input type="tel" inputmode="numeric" id="tmNumber" placeholder="94701234567">
+        </div>
+        <div>
+          <label style="margin-top:0">Daily Time</label>
+          <input type="time" id="tmTime" value="08:00">
+        </div>
+      </div>
+      <label>Message Text</label>
+      <textarea id="tmText" maxlength="1000" placeholder="Type the message to send daily at this time..."></textarea>
+      <div class="grid-2">
+        <button type="button" class="btn sm" id="tmAddBtn" onclick="addOrUpdateTimeMsg()">+ Add Schedule</button>
+        <button type="button" class="btn alt sm hide" id="tmCancelBtn" onclick="cancelEditTimeMsg()">Cancel Edit</button>
+      </div>
+
+      <div id="tmList" class="tm-list"></div>
+      <button type="button" id="tmMoreBtn" class="read-more hide" onclick="toggleShowAllTm()">Read More</button>
+    </div>
+
+    <!-- Other plugin settings auto-render here -->
     <div id="dynSections"></div>
 
     <button class="btn" onclick="save()">Save Configuration</button>
@@ -113,16 +158,115 @@ input:focus,select:focus{border-color:var(--pri);box-shadow:0 0 0 3px rgba(225,2
 
 <script>
 const $=id=>document.getElementById(id),urlSid=new URLSearchParams(location.search).get('session')||'';
-const SKIP_KEYS=new Set(['antiCall','antiCallVoiceUrl']);
+const SKIP_KEYS=new Set(['antiCall','antiCallVoiceUrl','timeMsgEnabled','timeMessages']);
 let token=sessionStorage.getItem('bot_tok')||'',activeSchemas=[];
+let timeMessages=[],editingTmIdx=-1,showAllTm=false,expandedTexts=new Set();
+
 if(urlSid)$('phoneWrap').classList.add('hide');
 
 function say(t,err=false){$('msg').textContent=t||'';$('msg').style.color=err?'#ef4444':'#10b981'}
 function fmtUp(s){const h=Math.floor(s/3600),m=Math.floor((s%3600)/60);return h>0?`${h}h ${m}m`:`${m}m`}
+function escHtml(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
 
 async function api(url,body){
   const r=await fetch(url,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','x-token':token},body:body?JSON.stringify(body):undefined});
   const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||'Request failed');return j;
+}
+
+function normPhone(v){
+  let n=String(v||'').replace(/\D/g,'');
+  if(n.startsWith('0')&&n.length===10)n='94'+n.slice(1);
+  return n.length>=9&&n.length<=15?n:'';
+}
+
+function renderTimeMessages(){
+  const wrap=$('tmList'),moreBtn=$('tmMoreBtn');
+  if(!timeMessages.length){
+    wrap.innerHTML='<div style="font-size:12px;color:var(--mut);text-align:center;padding:8px 0">No daily scheduled messages added yet.</div>';
+    moreBtn.classList.add('hide');
+    return;
+  }
+
+  const limit=showAllTm?timeMessages.length:2;
+  const visible=timeMessages.slice(0,limit);
+
+  wrap.innerHTML=visible.map((item,idx)=>{
+    const full=String(item.message||'');
+    const isLong=full.length>85;
+    const isExpanded=expandedTexts.has(item.id);
+    const shownText=isLong&&!isExpanded?full.slice(0,85)+'...':full;
+
+    return `<div class="tm-item">
+      <div class="tm-top">
+        <span class="tm-meta">+${escHtml(item.number)} • ${escHtml(item.time)}</span>
+        <label class="sw sm" style="margin:0"><input type="checkbox" ${item.enabled!==false?'checked':''} onchange="toggleTmItem(${idx},this.checked)"><span class="sl"></span></label>
+      </div>
+      <div class="tm-body">${escHtml(shownText)}${isLong?` <span style="color:#fb7185;font-size:11.5px;font-weight:600;cursor:pointer" onclick="toggleTextExpand('${escHtml(item.id)}')">${isExpanded?'[Show less]':'[Read more]'}</span>`:''}</div>
+      <div class="tm-actions">
+        <button type="button" class="chip-btn" onclick="editTmItem(${idx})">Edit</button>
+        <button type="button" class="chip-btn del" onclick="deleteTmItem(${idx})">Delete</button>
+      </div>
+    </div>`;
+  }).join('');
+
+  if(timeMessages.length>2){
+    moreBtn.classList.remove('hide');
+    moreBtn.textContent=showAllTm?'Show Less':`Read More (${timeMessages.length-2} more)`;
+  }else{
+    moreBtn.classList.add('hide');
+  }
+}
+
+function toggleShowAllTm(){showAllTm=!showAllTm;renderTimeMessages()}
+function toggleTextExpand(id){if(expandedTexts.has(id))expandedTexts.delete(id);else expandedTexts.add(id);renderTimeMessages()}
+function toggleTmItem(idx,val){if(timeMessages[idx])timeMessages[idx].enabled=val}
+
+function addOrUpdateTimeMsg(){
+  const num=normPhone($('tmNumber').value);
+  const time=($('tmTime').value||'').trim();
+  const text=($('tmText').value||'').trim();
+
+  if(!num)return say('Please enter a valid phone number (e.g. 94701234567).',true);
+  if(!/^\d{2}:\d{2}$/.test(time))return say('Please select a valid daily time.',true);
+  if(!text)return say('Please enter the message text.',true);
+
+  if(editingTmIdx>=0&&timeMessages[editingTmIdx]){
+    timeMessages[editingTmIdx]={...timeMessages[editingTmIdx],number:num,time,message:text};
+    cancelEditTimeMsg();
+    say('Updated! Click "Save Configuration" to apply.');
+  }else{
+    timeMessages.push({id:'tm_'+Date.now()+'_'+Math.random().toString(36).slice(2,6),number:num,time,message:text,enabled:true});
+    $('tmNumber').value='';$('tmText').value='';
+    say('Added! Click "Save Configuration" below to persist.');
+  }
+  renderTimeMessages();
+}
+
+function editTmItem(idx){
+  const item=timeMessages[idx];
+  if(!item)return;
+  editingTmIdx=idx;
+  $('tmNumber').value=item.number;
+  $('tmTime').value=item.time;
+  $('tmText').value=item.message;
+  $('tmAddBtn').textContent='Update Schedule';
+  $('tmCancelBtn').classList.remove('hide');
+  $('tmNumber').focus();
+}
+
+function cancelEditTimeMsg(){
+  editingTmIdx=-1;
+  $('tmNumber').value='';
+  $('tmText').value='';
+  $('tmAddBtn').textContent='+ Add Schedule';
+  $('tmCancelBtn').classList.add('hide');
+}
+
+function deleteTmItem(idx){
+  if(editingTmIdx===idx)cancelEditTimeMsg();
+  timeMessages.splice(idx,1);
+  renderTimeMessages();
+  say('Removed! Click "Save Configuration" to confirm.');
 }
 
 function renderDynamic(schemas,settings){
@@ -163,6 +307,9 @@ async function load(){
     $('botName').value=j.settings.botName;$('prefix').value=j.settings.prefix;$('mode').value=j.settings.mode;
     $('autoRead').checked=Boolean(j.settings.autoRead);
     $('antiCall').checked=j.settings.antiCall!==false;
+    $('timeMsgEnabled').checked=j.settings.timeMsgEnabled!==false;
+    timeMessages=Array.isArray(j.settings.timeMessages)?j.settings.timeMessages:[];
+    renderTimeMessages();
     $('botNum').textContent=j.botNumber||'Linked';$('uptime').textContent=fmtUp(j.uptime||0);
     renderDynamic(j.schemas||[],j.settings||{});
   }catch{logout()}
@@ -175,7 +322,9 @@ async function save(){
       prefix:$('prefix').value,
       mode:$('mode').value,
       autoRead:$('autoRead').checked,
-      antiCall:$('antiCall').checked
+      antiCall:$('antiCall').checked,
+      timeMsgEnabled:$('timeMsgEnabled').checked,
+      timeMessages
     };
     for(const s of activeSchemas){
       for(const f of s.fields||[]){
