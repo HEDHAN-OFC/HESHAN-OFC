@@ -15,6 +15,7 @@ const state = {
   cache: new Map(), // msgId -> { content, type, obj, isViewOnce, ts }
   seen: new Map(),  // msgId -> short summary (debug)
   done: new Set(),  // processed ids (dedupe)
+  resent: new Set(), // ids we asked the phone to re-send
   inst: null,
   rawCalls: 0
 };
@@ -237,11 +238,31 @@ async function processQuoted(sock, m, from, settings) {
 
 async function handleIncoming(sock, m, inst) {
   try {
-    if (!m?.message || m.key?.remoteJid === 'status@broadcast') return;
+    if (!m?.key || m.key.remoteJid === 'status@broadcast') return;
     const from = m.key.remoteJid;
     const settings = getSettings(inst);
 
     const media = remember(m);
+
+    // Message arrived WITHOUT content (linked devices often receive view-once as an empty placeholder)
+    if (!m.message) {
+      const id = m.key.id;
+      console.log(`[vv] empty message ${id} stub=${m.messageStubType || 'none'} from=${from}`);
+      if (
+        !m.key.fromMe &&
+        id &&
+        !state.resent.has(id) &&
+        (!m.messageStubType || m.messageStubType === 2) &&
+        typeof sock.requestPlaceholderResend === 'function'
+      ) {
+        state.resent.add(id);
+        trim(state.resent, 300);
+        sock.requestPlaceholderResend(m.key)
+          .then(() => console.log(`[vv] placeholder resend requested for ${id}`))
+          .catch((e) => console.error('[vv] placeholder resend failed:', e?.message || e));
+      }
+      return;
+    }
 
     // A) Auto unlock for incoming view-once
     if (media?.isViewOnce) {
