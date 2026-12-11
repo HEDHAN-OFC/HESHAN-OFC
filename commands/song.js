@@ -1,6 +1,5 @@
 const API_KEY = 'chama_api_9c55e3c6d014abbdf65054f9046a920b';
 const API_ORIGIN = 'https://api.chamindu.site';
-const YT_MP3_API = `${API_ORIGIN}/api/v1/youtube/mp3`;
 const SESSION_TTL_MS = 15 * 60 * 1000;
 const MAX_SESSIONS = 100;
 
@@ -134,52 +133,87 @@ async function fetchOEmbed(ytUrl) {
 }
 
 async function fetchMp3Audio(ytUrl) {
-  const endpoint = `${YT_MP3_API}?url=${encodeURIComponent(ytUrl)}&quality=320kbps&api_key=${encodeURIComponent(API_KEY)}`;
+  const encodedUrl = encodeURIComponent(ytUrl);
+  const encodedKey = encodeURIComponent(API_KEY);
 
-  const res = await fetchWithTimeout(
-    endpoint,
-    { headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' } },
-    30000
-  );
+  const endpoints = [
+    `${API_ORIGIN}/api/v1/youtube/mp3?url=${encodedUrl}&quality=320kbps&api_key=${encodedKey}`,
+    `${API_ORIGIN}/api/v1/youtube/mp3?url=${encodedUrl}&quality=128kbps&api_key=${encodedKey}`,
+    `${API_ORIGIN}/api/v1/youtube/savetube/mp3?url=${encodedUrl}&api_key=${encodedKey}`
+  ];
 
-  if (!res.ok) {
-    throw new Error(`API HTTP ${res.status}`);
+  let lastErr = 'Unable to fetch audio stream';
+
+  for (const endpoint of endpoints) {
+    try {
+      const res = await fetchWithTimeout(
+        endpoint,
+        { headers: { Accept: 'application/json' } },
+        30000
+      );
+
+      const rawText = await res.text().catch(() => '');
+      let json = null;
+      try {
+        json = JSON.parse(rawText);
+      } catch {}
+
+      if (!res.ok) {
+        const detail = json?.error || json?.message || json?.msg || rawText.slice(0, 150);
+        lastErr = `API HTTP ${res.status}${detail ? ` — ${detail}` : ''}`;
+        console.log('[song] API error:', lastErr);
+        continue;
+      }
+
+      const dlUrl =
+        json?.data?.download_url ||
+        json?.data?.downloadUrl ||
+        json?.data?.download ||
+        json?.download_url ||
+        json?.result?.download_url ||
+        json?.url;
+
+      if (!dlUrl) {
+        lastErr = json?.error || json?.message || 'Download link not found';
+        continue;
+      }
+
+      const dlRes = await fetchWithTimeout(
+        dlUrl,
+        { headers: { 'User-Agent': 'Mozilla/5.0' } },
+        45000
+      );
+
+      if (!dlRes.ok) {
+        lastErr = `CDN HTTP ${dlRes.status}`;
+        continue;
+      }
+
+      const ct = (dlRes.headers.get('content-type') || '').toLowerCase();
+      const buf = Buffer.from(await dlRes.arrayBuffer());
+      if (!buf.length) {
+        lastErr = 'Empty audio file';
+        continue;
+      }
+
+      const isM4a =
+        ct.includes('mp4') ||
+        ct.includes('m4a') ||
+        dlUrl.toLowerCase().includes('mime=audio%2fmp4') ||
+        dlUrl.toLowerCase().includes('.m4a');
+
+      return {
+        buffer: buf,
+        mime: isM4a ? 'audio/mp4' : 'audio/mpeg',
+        ext: isM4a ? 'm4a' : 'mp3',
+        title: json?.data?.title || null
+      };
+    } catch (e) {
+      lastErr = e?.name === 'AbortError' ? 'API request timed out' : (e?.message || 'Fetch error');
+    }
   }
 
-  const json = await res.json();
-  const dlUrl = json?.data?.download_url;
-
-  if (!json?.status || !dlUrl) {
-    throw new Error(json?.error || json?.message || 'Download link not found');
-  }
-
-  // Download audio buffer from the worker proxy URL
-  const dlRes = await fetchWithTimeout(
-    dlUrl,
-    { headers: { 'User-Agent': 'Mozilla/5.0' } },
-    45000
-  );
-
-  if (!dlRes.ok) {
-    throw new Error(`CDN HTTP ${dlRes.status}`);
-  }
-
-  const ct = (dlRes.headers.get('content-type') || '').toLowerCase();
-  const buf = Buffer.from(await dlRes.arrayBuffer());
-  if (!buf.length) throw new Error('Empty audio file');
-
-  const isM4a =
-    ct.includes('mp4') ||
-    ct.includes('m4a') ||
-    dlUrl.toLowerCase().includes('mime=audio%2fmp4') ||
-    dlUrl.toLowerCase().includes('.m4a');
-
-  return {
-    buffer: buf,
-    mime: isM4a ? 'audio/mp4' : 'audio/mpeg',
-    ext: isM4a ? 'm4a' : 'mp3',
-    title: json?.data?.title || null
-  };
+  throw new Error(lastErr);
 }
 
 export default {
@@ -187,7 +221,6 @@ export default {
   alias: ['play', 'music', 'mp3', 'ytmp3'],
   desc: 'Search and download YouTube songs as Audio, Document, or Voice Note',
 
-  // Strictly handles 1 / 2 / 3 ONLY when replying directly to an active .song card
   onRawMessage: async (sock, m, inst) => {
     try {
       if (!m?.message || m.key?.remoteJid === 'status@broadcast') return;
