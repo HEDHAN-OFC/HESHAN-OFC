@@ -1,4 +1,4 @@
-import { downloadMediaMessage } from 'baileys';
+import { downloadMediaMessage, downloadContentFromMessage } from 'baileys';
 import { saveSettings } from '../auth.js';
 
 const VV_EMOJIS = new Set(
@@ -10,6 +10,11 @@ const VV_EMOJIS = new Set(
 );
 
 const normalizeEmoji = (str) => String(str || '').trim().replace(/\uFE0F/g, '');
+
+function getVvCache(inst) {
+  if (!inst._vvCache) inst._vvCache = new Map();
+  return inst._vvCache;
+}
 
 function allowScope(scope, jid) {
   const isGroup = String(jid || '').endsWith('@g.us');
@@ -35,17 +40,42 @@ function unwrapAll(raw) {
   return msg;
 }
 
-function extractViewOnce(raw) {
-  if (!raw || typeof raw !== 'object') return null;
+function extractViewOnce(raw, depth = 0) {
+  if (!raw || typeof raw !== 'object' || depth > 6) return null;
   if (raw.viewOnceMessageV2?.message) return raw.viewOnceMessageV2.message;
   if (raw.viewOnceMessage?.message) return raw.viewOnceMessage.message;
   if (raw.viewOnceMessageV2Extension?.message) return raw.viewOnceMessageV2Extension.message;
-  if (raw.ephemeralMessage?.message) return extractViewOnce(raw.ephemeralMessage.message);
-  if (raw.deviceSentMessage?.message) return extractViewOnce(raw.deviceSentMessage.message);
+  if (raw.ephemeralMessage?.message) return extractViewOnce(raw.ephemeralMessage.message, depth + 1);
+  if (raw.deviceSentMessage?.message) return extractViewOnce(raw.deviceSentMessage.message, depth + 1);
   if (raw.imageMessage?.viewOnce || raw.videoMessage?.viewOnce || raw.audioMessage?.viewOnce) {
     return raw;
   }
   return null;
+}
+
+async function streamToBuffer(stream) {
+  const chunks = [];
+  for await (const c of stream) chunks.push(c);
+  return Buffer.concat(chunks);
+}
+
+async function downloadVvBuffer(sock, payload, mediaObj, mediaType) {
+  // 1) Primary: downloadMediaMessage with reuploadRequest
+  try {
+    const buf = await downloadMediaMessage(
+      payload,
+      'buffer',
+      {},
+      { reuploadRequest: sock.updateMediaMessage }
+    );
+    if (buf && buf.length > 0) return buf;
+  } catch {}
+
+  // 2) Fallback: downloadContentFromMessage
+  const stream = await downloadContentFromMessage(mediaObj, mediaType);
+  const buf = await streamToBuffer(stream);
+  if (!buf || buf.length === 0) throw new Error('Empty media buffer');
+  return buf;
 }
 
 async function dispatchViewOnce({ sock, m, inst, viewOnce, stanzaId, participant, isAuto = false }) {
@@ -53,10 +83,18 @@ async function dispatchViewOnce({ sock, m, inst, viewOnce, stanzaId, participant
   const s = inst.settings || {};
 
   let mediaType = null;
-  if (viewOnce.imageMessage) mediaType = 'image';
-  else if (viewOnce.videoMessage) mediaType = 'video';
-  else if (viewOnce.audioMessage) mediaType = 'audio';
-  if (!mediaType) return false;
+  let mediaObj = null;
+  if (viewOnce.imageMessage) {
+    mediaType = 'image';
+    mediaObj = viewOnce.imageMessage;
+  } else if (viewOnce.videoMessage) {
+    mediaType = 'video';
+    mediaObj = viewOnce.videoMessage;
+  } else if (viewOnce.audioMessage) {
+    mediaType = 'audio';
+    mediaObj = viewOnce.audioMessage;
+  }
+  if (!mediaType || !mediaObj) return false;
 
   if (!isAuto) {
     sock.sendMessage(from, { react: { text: '⏳', key: m.key } }).catch(() => {});
@@ -71,16 +109,7 @@ async function dispatchViewOnce({ sock, m, inst, viewOnce, stanzaId, participant
     message: { ...viewOnce }
   };
 
-  const buffer = await downloadMediaMessage(
-    decryptPayload,
-    'buffer',
-    {},
-    { logger: undefined, reuploadRequest: sock.updateMediaMessage }
-  );
-
-  if (!buffer || buffer.length === 0) {
-    throw new Error('Decrypted media buffer is empty');
-  }
+  const buffer = await downloadVvBuffer(sock, decryptPayload, mediaObj, mediaType);
 
   const dest = s.vvTarget === 'from' ? 'from' : 'inbox';
   const targetJid = resolveTargetJid(sock, dest, from);
@@ -97,10 +126,10 @@ async function dispatchViewOnce({ sock, m, inst, viewOnce, stanzaId, participant
   const quoteOpt = targetJid === from ? { quoted: m } : {};
 
   if (mediaType === 'image') {
-    const cap = viewOnce.imageMessage?.caption ? `${header}\n\n${viewOnce.imageMessage.caption}` : header;
+    const cap = mediaObj.caption ? `${header}\n\n${mediaObj.caption}` : header;
     await sock.sendMessage(targetJid, { image: buffer, caption: cap }, quoteOpt);
   } else if (mediaType === 'video') {
-    const cap = viewOnce.videoMessage?.caption ? `${header}\n\n${viewOnce.videoMessage.caption}` : header;
+    const cap = mediaObj.caption ? `${header}\n\n${mediaObj.caption}` : header;
     await sock.sendMessage(targetJid, { video: buffer, caption: cap }, quoteOpt);
   } else if (mediaType === 'audio') {
     await sock.sendMessage(targetJid, { text: header }, quoteOpt);
@@ -108,8 +137,8 @@ async function dispatchViewOnce({ sock, m, inst, viewOnce, stanzaId, participant
       targetJid,
       {
         audio: buffer,
-        mimetype: viewOnce.audioMessage?.mimetype || 'audio/mp4',
-        ptt: Boolean(viewOnce.audioMessage?.ptt)
+        mimetype: mediaObj.mimetype || 'audio/mp4',
+        ptt: Boolean(mediaObj.ptt)
       },
       quoteOpt
     );
@@ -128,10 +157,17 @@ async function processQuotedViewOnce(sock, m, inst) {
     rawMsg?.imageMessage?.contextInfo ||
     rawMsg?.videoMessage?.contextInfo;
 
-  const quoted = contextInfo?.quotedMessage;
-  if (!quoted) return false;
+  if (!contextInfo) return false;
 
-  const viewOnce = extractViewOnce(quoted);
+  const stanzaId = contextInfo.stanzaId;
+  const quoted = contextInfo.quotedMessage;
+
+  // Check quotedMessage first, then fallback to VV Cache by stanzaId
+  let viewOnce = extractViewOnce(quoted);
+  if (!viewOnce && stanzaId && getVvCache(inst).has(stanzaId)) {
+    viewOnce = getVvCache(inst).get(stanzaId).viewOnce;
+  }
+
   if (!viewOnce) return false;
 
   return await dispatchViewOnce({
@@ -139,7 +175,7 @@ async function processQuotedViewOnce(sock, m, inst) {
     m,
     inst,
     viewOnce,
-    stanzaId: contextInfo.stanzaId,
+    stanzaId,
     participant: contextInfo.participant || m.key.remoteJid,
     isAuto: false
   });
@@ -178,46 +214,53 @@ export default {
     ]
   },
 
-  // 1) Auto Anti-View-Once
+  // Handles: 1) Caching incoming VV, 2) Auto Anti-VV, 3) Emoji Reply on VV (works even with deviceSentMessage)
   onRawMessage: async (sock, m, inst) => {
     try {
       if (!m?.message || m.key?.remoteJid === 'status@broadcast') return;
-      const s = inst.settings || {};
-      if (s.antiViewOnce === false) return;
-
-      const viewOnce = extractViewOnce(m.message);
-      if (!viewOnce) return;
-
       const from = m.key.remoteJid;
-      if (!allowScope(s.vvScope || 'all', from)) return;
+      const s = inst.settings || {};
 
-      await dispatchViewOnce({
-        sock,
-        m,
-        inst,
-        viewOnce,
-        stanzaId: m.key.id,
-        participant: m.key.participant || from,
-        isAuto: true
-      });
-    } catch (e) {
-      console.error(`[${inst.sessionId}] vv auto error:`, e?.message || e);
-    }
-  },
+      // A) Incoming View-Once message -> Cache it + Auto unlock if enabled
+      const viewOnce = extractViewOnce(m.message);
+      if (viewOnce) {
+        const cache = getVvCache(inst);
+        if (m.key?.id) {
+          cache.set(m.key.id, { viewOnce, ts: Date.now() });
+          if (cache.size > 150) cache.delete(cache.keys().next().value);
+        }
 
-  // 2) Emoji reply on View-Once ONLY (normal emoji messages are 100% ignored)
-  onMessage: async (sock, m, inst, text) => {
-    try {
-      const clean = normalizeEmoji(text);
-      if (!VV_EMOJIS.has(clean)) return;
+        if (s.antiViewOnce !== false && allowScope(s.vvScope || 'all', from)) {
+          await dispatchViewOnce({
+            sock,
+            m,
+            inst,
+            viewOnce,
+            stanzaId: m.key.id,
+            participant: m.key.participant || from,
+            isAuto: true
+          });
+        }
+        return;
+      }
+
+      // B) Emoji reply check (ignores normal emoji messages 100%)
+      const inner = unwrapAll(m.message);
+      const txt =
+        inner?.conversation ||
+        inner?.extendedTextMessage?.text ||
+        '';
+
+      const clean = normalizeEmoji(txt);
+      if (!clean || !VV_EMOJIS.has(clean)) return;
+
       await processQuotedViewOnce(sock, m, inst);
     } catch (e) {
-      console.error(`[${inst.sessionId}] vv emoji error:`, e?.message || e);
-      sock.sendMessage(m.key.remoteJid, { react: { text: '⚠️', key: m.key } }).catch(() => {});
+      console.error(`[${inst.sessionId}] vv error:`, e?.message || e);
     }
   },
 
-  // 3) Manual command: .vv (reply) | .vv on/off | .vv target | .vv scope
+  // Manual command: .vv (reply) | .vv on/off | .vv target | .vv scope
   run: async (sock, m, ctx) => {
     const inst = ctx.inst;
     const s = inst.settings;
@@ -244,7 +287,6 @@ export default {
       return ctx.reply(`✅ View-Once Scope → *${val.toUpperCase()}* (Saved)`);
     }
 
-    // Direct .vv reply
     try {
       const handled = await processQuotedViewOnce(sock, m, inst);
       if (handled) return;
