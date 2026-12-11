@@ -1,7 +1,7 @@
 const API_KEY = 'chama_api_9c55e3c6d014abbdf65054f9046a920b';
 const API_ORIGIN = 'https://api.chamindu.site';
-const API_BASE = `${API_ORIGIN}/api/v1/media`;
-const SESSION_TTL_MS = 15 * 60 * 1000;
+const SAVETUBE_MP3 = `${API_ORIGIN}/api/v1/youtube/savetube/mp3`;
+const SESSION_TTL_MS = 15 * 60 * 1000; // 15 minutes
 const MAX_SESSIONS = 100;
 
 function getSongSessions(inst) {
@@ -79,17 +79,13 @@ async function searchYouTube(query) {
   return null;
 }
 
-async function fetchJson(url) {
+async function fetchOEmbed(ytUrl) {
   try {
-    const res = await fetch(url, {
-      headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0' }
-    });
-    const text = await res.text();
-    try {
-      return JSON.parse(text);
-    } catch {
-      return null;
-    }
+    const res = await fetch(
+      `https://www.youtube.com/oembed?url=${encodeURIComponent(ytUrl)}&format=json`
+    );
+    if (!res.ok) return null;
+    return await res.json();
   } catch {
     return null;
   }
@@ -102,137 +98,114 @@ function normalizeUrl(val) {
   return null;
 }
 
-function findMediaUrl(obj) {
-  const audioHits = [];
-  const videoHits = [];
-  const otherHits = [];
+function findDownloadUrl(obj) {
+  if (!obj || typeof obj !== 'object') return null;
+
+  // Check common direct keys first
+  const directCandidates = [
+    obj.download,
+    obj.downloadUrl,
+    obj.download_url,
+    obj.dl_url,
+    obj.url,
+    obj.link,
+    obj.data?.download,
+    obj.data?.downloadUrl,
+    obj.data?.download_url,
+    obj.data?.dl_url,
+    obj.data?.url,
+    obj.data?.link,
+    obj.result?.download,
+    obj.result?.downloadUrl,
+    obj.result?.download_url,
+    obj.result?.dl_url,
+    obj.result?.url,
+    obj.result?.link
+  ];
+
+  for (const c of directCandidates) {
+    const u = normalizeUrl(c);
+    if (u && !/youtube\.com\/watch|youtu\.be\/|ytimg\.com|\.(jpg|jpeg|png|webp)(\?|$)/i.test(u)) {
+      return u;
+    }
+  }
+
+  // Deep fallback scan
   const seen = new Set();
+  let found = null;
 
-  function walk(node, keyHint = '') {
-    if (!node || typeof node !== 'object' || seen.has(node)) return;
+  function walk(node) {
+    if (!node || typeof node !== 'object' || seen.has(node) || found) return;
     seen.add(node);
-
     if (Array.isArray(node)) {
-      for (const item of node) walk(item, keyHint);
+      for (const item of node) walk(item);
       return;
     }
-
-    const typeHint = `${keyHint} ${node.type || ''} ${node.mimeType || ''} ${node.format || ''} ${node.ext || ''} ${node.quality || ''}`.toLowerCase();
-
     for (const [k, v] of Object.entries(node)) {
       const kl = k.toLowerCase();
       if (typeof v === 'string') {
-        const fullUrl = normalizeUrl(v);
-        if (!fullUrl) continue;
-        const vl = fullUrl.toLowerCase();
-
-        // Skip images, thumbnails, and raw YouTube watch/channel URLs
+        const u = normalizeUrl(v);
+        if (!u) continue;
         if (
-          vl.includes('ytimg.com') ||
-          vl.includes('youtube.com/watch') ||
-          vl.includes('youtube.com/@') ||
-          vl.includes('youtube.com/channel') ||
-          vl.includes('youtu.be/') ||
-          /\.(jpg|jpeg|png|webp|gif|svg)(\?|$)/i.test(vl) ||
+          /ytimg\.com|youtube\.com\/watch|youtu\.be\/|\.(jpg|jpeg|png|webp|gif|svg)(\?|$)/i.test(u) ||
           kl.includes('thumb') ||
           kl.includes('image') ||
-          kl.includes('avatar') ||
-          kl.includes('channel')
+          kl.includes('avatar')
         ) {
           continue;
         }
-
         if (
+          kl.includes('download') ||
           kl.includes('mp3') ||
           kl.includes('audio') ||
-          typeHint.includes('audio') ||
-          typeHint.includes('mp3') ||
-          typeHint.includes('m4a') ||
-          vl.includes('.mp3') ||
-          vl.includes('.m4a') ||
-          vl.includes('mime=audio')
-        ) {
-          audioHits.push(fullUrl);
-        } else if (
-          kl.includes('mp4') ||
-          kl.includes('video') ||
-          vl.includes('.mp4') ||
-          vl.includes('googlevideo.com')
-        ) {
-          videoHits.push(fullUrl);
-        } else if (
-          kl.includes('download') ||
-          kl.includes('url') ||
-          kl.includes('link') ||
           kl.includes('dl') ||
-          kl.includes('stream') ||
-          kl.includes('file') ||
-          kl.includes('src')
+          kl.includes('url') ||
+          kl.includes('link')
         ) {
-          otherHits.push(fullUrl);
+          found = u;
+          return;
         }
       } else if (v && typeof v === 'object') {
-        walk(v, `${keyHint} ${kl}`);
+        walk(v);
       }
     }
   }
 
   walk(obj);
-  return audioHits[0] || otherHits[0] || videoHits[0] || null;
+  return found;
 }
 
-async function fetchApiInfo(ytUrl) {
-  const qs = `url=${encodeURIComponent(ytUrl)}&api_key=${encodeURIComponent(API_KEY)}`;
-  const info = await fetchJson(`${API_BASE}/ytmp4/info?${qs}`);
-  const d = info?.data || info?.result || info || {};
-  return {
-    raw: info,
-    title: d.title || d.videoDetails?.title || null,
-    author: d.author?.name || d.author || d.channel || d.uploader || null,
-    duration: d.duration?.timestamp || d.duration || d.lengthSeconds || null,
-    thumbnail: d.thumbnail || d.thumb || d.image || null,
-    directUrl: findMediaUrl(info)
-  };
-}
-
-async function resolveAudioDownloadUrl(ytUrl, cachedDirectUrl) {
-  const qs = `url=${encodeURIComponent(ytUrl)}&api_key=${encodeURIComponent(API_KEY)}`;
-  const endpoints = [
-    `${API_BASE}/ytmp3/download?${qs}`,
-    `${API_BASE}/ytmp3/info?${qs}`,
-    `${API_BASE}/ytmp3?${qs}`,
-    `${API_BASE}/ytmp4/download?${qs}&quality=mp3`,
-    `${API_BASE}/ytmp4/download?${qs}`
-  ];
-
-  let lastJson = null;
-  for (const ep of endpoints) {
-    const json = await fetchJson(ep);
-    if (json) lastJson = json;
-    const hit = findMediaUrl(json);
-    if (hit) return hit;
-  }
-
-  if (cachedDirectUrl) return cachedDirectUrl;
-
-  const fallback = await fetchJson(`${API_BASE}/ytmp4/info?${qs}`);
-  const hit = findMediaUrl(fallback);
-  if (!hit) {
-    console.log('[song] API debug (ytmp4/info):', JSON.stringify(fallback || lastJson).slice(0, 500));
-  }
-  return hit;
-}
-
-async function downloadBuffer(url) {
-  const res = await fetch(url, {
-    headers: { 'User-Agent': 'Mozilla/5.0' }
+async function fetchSaveTubeAudio(ytUrl) {
+  const endpoint = `${SAVETUBE_MP3}?url=${encodeURIComponent(ytUrl)}&api_key=${encodeURIComponent(API_KEY)}`;
+  const res = await fetch(endpoint, {
+    headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json, audio/*, */*' }
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) throw new Error(`API HTTP ${res.status}`);
+
   const ct = (res.headers.get('content-type') || '').toLowerCase();
-  const arr = await res.arrayBuffer();
-  const buf = Buffer.from(arr);
+
+  // Case 1: API returned raw audio stream directly
+  if (ct.includes('audio/') || ct.includes('application/octet-stream')) {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (!buf.length) throw new Error('Empty audio buffer');
+    return { buf, contentType: ct };
+  }
+
+  // Case 2: API returned JSON with download URL
+  const json = await res.json().catch(() => null);
+  const dlUrl = findDownloadUrl(json);
+  if (!dlUrl) {
+    console.log('[song] savetube response:', JSON.stringify(json).slice(0, 500));
+    throw new Error('Download link not found in API response');
+  }
+
+  const dlRes = await fetch(dlUrl, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+  if (!dlRes.ok) throw new Error(`Download HTTP ${dlRes.status}`);
+  const dlCt = (dlRes.headers.get('content-type') || '').toLowerCase();
+  const buf = Buffer.from(await dlRes.arrayBuffer());
   if (!buf.length) throw new Error('Empty audio file');
-  return { buf, contentType: ct };
+
+  return { buf, contentType: dlCt };
 }
 
 export default {
@@ -240,6 +213,7 @@ export default {
   alias: ['play', 'music', 'mp3', 'ytmp3'],
   desc: 'Search and download YouTube songs as Audio, Document, or Voice Note',
 
+  // Strictly handles 1 / 2 / 3 ONLY when replying directly to an active .song card
   onRawMessage: async (sock, m, inst) => {
     try {
       if (!m?.message || m.key?.remoteJid === 'status@broadcast') return;
@@ -263,17 +237,7 @@ export default {
       const from = m.key.remoteJid;
       await sock.sendMessage(from, { react: { text: '⬇️', key: m.key } }).catch(() => {});
 
-      const dlUrl = await resolveAudioDownloadUrl(session.url, session.directUrl);
-      if (!dlUrl) {
-        await sock.sendMessage(from, { react: { text: '❌', key: m.key } }).catch(() => {});
-        return await sock.sendMessage(
-          from,
-          { text: '❌ *Download Failed*\nUnable to fetch the audio stream. Please try again.' },
-          { quoted: m }
-        );
-      }
-
-      const { buf, contentType } = await downloadBuffer(dlUrl);
+      const { buf, contentType } = await fetchSaveTubeAudio(session.url);
       const safeName = sanitizeFilename(session.title);
       const mime =
         contentType.includes('mp4') || contentType.includes('m4a')
@@ -304,7 +268,7 @@ export default {
       await sock
         .sendMessage(
           m.key.remoteJid,
-          { text: `❌ *Download Error*\n${e?.message || 'Something went wrong.'}` },
+          { text: `❌ *Download Failed*\n${e?.message || 'Unable to fetch the audio stream. Please try again.'}` },
           { quoted: m }
         )
         .catch(() => {});
@@ -331,13 +295,15 @@ export default {
       let ytData = null;
 
       if (videoId) {
+        const ytUrl = `https://www.youtube.com/watch?v=${videoId}`;
+        const meta = await fetchOEmbed(ytUrl);
         ytData = {
           videoId,
-          url: `https://www.youtube.com/watch?v=${videoId}`,
-          title: 'YouTube Audio',
-          author: 'YouTube',
+          url: ytUrl,
+          title: meta?.title || 'YouTube Audio',
+          author: meta?.author_name || 'YouTube',
           duration: 'N/A',
-          thumbnail: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`
+          thumbnail: meta?.thumbnail_url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`
         };
       } else {
         ytData = await searchYouTube(query);
@@ -347,18 +313,12 @@ export default {
         }
       }
 
-      const apiInfo = await fetchApiInfo(ytData.url).catch(() => null);
-      const title = apiInfo?.title || ytData.title;
-      const author = apiInfo?.author || ytData.author;
-      const duration = apiInfo?.duration || ytData.duration;
-      const thumbnail = apiInfo?.thumbnail || ytData.thumbnail;
-
       const caption =
         `🎵 *SONG DOWNLOADER*\n` +
         `──────────────────\n` +
-        `📌 *Title:* ${title}\n` +
-        `👤 *Artist:* ${author}\n` +
-        `⏱️ *Duration:* ${duration}\n` +
+        `📌 *Title:* ${ytData.title}\n` +
+        `👤 *Artist:* ${ytData.author}\n` +
+        `⏱️ *Duration:* ${ytData.duration}\n` +
         `──────────────────\n` +
         `*Reply with a number:*\n\n` +
         `1️⃣ ➥ Audio\n` +
@@ -368,9 +328,9 @@ export default {
         `_Reply directly to this message_`;
 
       let sent = null;
-      if (thumbnail) {
+      if (ytData.thumbnail) {
         sent = await sock
-          .sendMessage(ctx.from, { image: { url: thumbnail }, caption }, { quoted: m })
+          .sendMessage(ctx.from, { image: { url: ytData.thumbnail }, caption }, { quoted: m })
           .catch(() => null);
       }
       if (!sent) {
@@ -381,11 +341,10 @@ export default {
         const sessions = getSongSessions(ctx.inst);
         sessions.set(sent.key.id, {
           url: ytData.url,
-          title,
-          author,
-          duration,
-          thumbnail,
-          directUrl: apiInfo?.directUrl || null,
+          title: ytData.title,
+          author: ytData.author,
+          duration: ytData.duration,
+          thumbnail: ytData.thumbnail,
           createdAt: Date.now()
         });
         if (sessions.size > MAX_SESSIONS) {
