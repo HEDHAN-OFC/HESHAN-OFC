@@ -114,17 +114,34 @@ async function searchYouTube(query) {
 
 // ───────────── Download API ─────────────
 async function fetchAudioInfo(videoId) {
-  const url =
-    `${API_BASE}?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}` +
-    `&quality=${QUALITY}&api_key=${API_KEY}`;
-  const res = await fetchT(url, {}, 60000);
-  if (!res.ok) throw new Error(`Download API returned HTTP ${res.status}`);
-  const json = await res.json().catch(() => null);
-  const d = json?.data;
-  if (!json?.status || !d?.download_url) {
-    throw new Error(json?.message || json?.error || 'Download API did not return a download URL');
+  const qualities = [...new Set([QUALITY, '192kbps', '128kbps'])];
+  let lastErr = 'Unknown API error';
+
+  for (const q of qualities) {
+    const url =
+      `${API_BASE}?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}` +
+      `&quality=${q}&api_key=${API_KEY}`;
+    try {
+      const res = await fetchT(url, {}, 45000);
+      const text = await res.text();
+      let json = null;
+      try { json = JSON.parse(text); } catch {}
+
+      const d = json?.data;
+      if (res.ok && json?.status && d?.download_url) {
+        return { title: d.title, thumbnail: d.thumbnail, url: d.download_url };
+      }
+
+      const apiMsg =
+        json?.message || json?.error || d?.message || d?.error || text.slice(0, 150) || 'no details';
+      lastErr = `API error (HTTP ${res.status}, ${q}): ${apiMsg}`;
+      console.error(`[song] ${lastErr} | video=${videoId}`);
+    } catch (e) {
+      lastErr = `API request failed (${q}): ${e?.message || e}`;
+      console.error(`[song] ${lastErr} | video=${videoId}`);
+    }
   }
-  return { title: d.title, thumbnail: d.thumbnail, url: d.download_url };
+  throw new Error(lastErr);
 }
 
 async function downloadBuffer(url) {
@@ -189,6 +206,13 @@ function buildMenu(info) {
 // ───────────── Handle 1/2/3 reply ─────────────
 async function handleChoice(sock, m, pend, n) {
   const from = m.key.remoteJid;
+
+  if (pend.busy) {
+    return sock
+      .sendMessage(from, { text: '⏳ Still processing your previous choice. Please wait a moment.' }, { quoted: m })
+      .catch(() => {});
+  }
+  pend.busy = true;
   sock.sendMessage(from, { react: { text: '⏳', key: m.key } }).catch(() => {});
 
   try {
@@ -230,6 +254,8 @@ async function handleChoice(sock, m, pend, n) {
     console.error('[song] error:', e);
     sock.sendMessage(from, { react: { text: '❌', key: m.key } }).catch(() => {});
     await sock.sendMessage(from, { text: `❌ Song Error: ${e?.message || e}` }, { quoted: m }).catch(() => {});
+  } finally {
+    pend.busy = false;
   }
 }
 
