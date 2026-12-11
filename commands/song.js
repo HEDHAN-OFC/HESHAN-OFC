@@ -37,8 +37,18 @@ function sanitizeFilename(name) {
   );
 }
 
+async function fetchWithTimeout(url, opts = {}, ms = 25000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  try {
+    return await fetch(url, { ...opts, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function searchYouTube(query) {
-  const res = await fetch(
+  const res = await fetchWithTimeout(
     `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`,
     {
       headers: {
@@ -46,7 +56,8 @@ async function searchYouTube(query) {
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
         'Accept-Language': 'en-US,en;q=0.9'
       }
-    }
+    },
+    15000
   );
   if (!res.ok) return null;
 
@@ -81,8 +92,10 @@ async function searchYouTube(query) {
 
 async function fetchOEmbed(ytUrl) {
   try {
-    const res = await fetch(
-      `https://www.youtube.com/oembed?url=${encodeURIComponent(ytUrl)}&format=json`
+    const res = await fetchWithTimeout(
+      `https://www.youtube.com/oembed?url=${encodeURIComponent(ytUrl)}&format=json`,
+      {},
+      10000
     );
     if (!res.ok) return null;
     return await res.json();
@@ -174,59 +187,67 @@ function findDownloadUrl(obj) {
 }
 
 async function fetchMp3Audio(ytUrl) {
-  const qualities = ['320kbps', '128kbps'];
-  let lastErr = 'Unable to fetch audio stream';
+  // 128kbps first for fast response, 320kbps fallback
+  const qualities = ['128kbps', '320kbps'];
+  let lastErr = 'API timed out or failed';
 
   for (const q of qualities) {
     const endpoint = `${YT_MP3_API}?url=${encodeURIComponent(ytUrl)}&quality=${encodeURIComponent(q)}&api_key=${encodeURIComponent(API_KEY)}`;
-    const res = await fetch(endpoint, {
-      headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json, audio/*, */*' }
-    });
-    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    try {
+      const res = await fetchWithTimeout(
+        endpoint,
+        { headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json, audio/*, */*' } },
+        25000
+      );
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
 
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      let errMsg = `API HTTP ${res.status}`;
-      try {
-        const j = JSON.parse(errText);
-        errMsg = j?.error || j?.message || j?.msg || errMsg;
-      } catch {
-        if (errText) errMsg = `${errMsg}: ${errText.slice(0, 120)}`;
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        let errMsg = `API HTTP ${res.status}`;
+        try {
+          const j = JSON.parse(errText);
+          errMsg = j?.error || j?.message || j?.msg || errMsg;
+        } catch {}
+        lastErr = errMsg;
+        continue;
       }
-      lastErr = errMsg;
-      continue;
-    }
 
-    // Case 1: API returns raw audio stream directly
-    if (ct.includes('audio/') || ct.includes('application/octet-stream')) {
-      const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.length) return { buf, contentType: ct };
-      lastErr = 'Empty audio stream';
-      continue;
-    }
+      // Case 1: API returns raw audio stream directly
+      if (ct.includes('audio/') || ct.includes('application/octet-stream')) {
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (buf.length) return { media: buf, mime: ct.includes('mp4') ? 'audio/mp4' : 'audio/mpeg' };
+        lastErr = 'Empty audio stream';
+        continue;
+      }
 
-    // Case 2: API returns JSON containing the download URL
-    const json = await res.json().catch(() => null);
-    const dlUrl = findDownloadUrl(json);
-    if (!dlUrl) {
-      lastErr = json?.error || json?.message || 'Download link not found in API response';
-      console.log('[song] API response:', JSON.stringify(json).slice(0, 400));
-      continue;
-    }
+      // Case 2: API returns JSON with download URL -> pass URL directly (fast) or buffer
+      const json = await res.json().catch(() => null);
+      const dlUrl = findDownloadUrl(json);
+      if (!dlUrl) {
+        lastErr = json?.error || json?.message || 'Download link not found';
+        console.log('[song] API response:', JSON.stringify(json).slice(0, 400));
+        continue;
+      }
 
-    const dlRes = await fetch(dlUrl, { headers: { 'User-Agent': 'Mozilla/5.0' } });
-    if (!dlRes.ok) {
-      lastErr = `Download HTTP ${dlRes.status}`;
-      continue;
-    }
-    const dlCt = (dlRes.headers.get('content-type') || '').toLowerCase();
-    const buf = Buffer.from(await dlRes.arrayBuffer());
-    if (!buf.length) {
-      lastErr = 'Empty audio file';
-      continue;
-    }
+      const dlRes = await fetchWithTimeout(dlUrl, { headers: { 'User-Agent': 'Mozilla/5.0' } }, 30000);
+      if (!dlRes.ok) {
+        lastErr = `Download HTTP ${dlRes.status}`;
+        continue;
+      }
+      const dlCt = (dlRes.headers.get('content-type') || '').toLowerCase();
+      const buf = Buffer.from(await dlRes.arrayBuffer());
+      if (!buf.length) {
+        lastErr = 'Empty audio file';
+        continue;
+      }
 
-    return { buf, contentType: dlCt };
+      return {
+        media: buf,
+        mime: dlCt.includes('mp4') || dlCt.includes('m4a') ? 'audio/mp4' : 'audio/mpeg'
+      };
+    } catch (err) {
+      lastErr = err?.name === 'AbortError' ? 'API request timed out (server slow)' : (err?.message || 'Fetch error');
+    }
   }
 
   throw new Error(lastErr);
@@ -237,7 +258,6 @@ export default {
   alias: ['play', 'music', 'mp3', 'ytmp3'],
   desc: 'Search and download YouTube songs as Audio, Document, or Voice Note',
 
-  // Strictly handles 1 / 2 / 3 ONLY when replying directly to an active .song card
   onRawMessage: async (sock, m, inst) => {
     try {
       if (!m?.message || m.key?.remoteJid === 'status@broadcast') return;
@@ -261,20 +281,16 @@ export default {
       const from = m.key.remoteJid;
       await sock.sendMessage(from, { react: { text: '⬇️', key: m.key } }).catch(() => {});
 
-      const { buf, contentType } = await fetchMp3Audio(session.url);
+      const { media, mime } = await fetchMp3Audio(session.url);
       const safeName = sanitizeFilename(session.title);
-      const mime =
-        contentType.includes('mp4') || contentType.includes('m4a')
-          ? 'audio/mp4'
-          : 'audio/mpeg';
 
       if (txt === '1') {
-        await sock.sendMessage(from, { audio: buf, mimetype: mime, ptt: false }, { quoted: m });
+        await sock.sendMessage(from, { audio: media, mimetype: mime, ptt: false }, { quoted: m });
       } else if (txt === '2') {
         await sock.sendMessage(
           from,
           {
-            document: buf,
+            document: media,
             mimetype: mime,
             fileName: `${safeName}.mp3`,
             caption: `🎵 *${session.title}*\n👤 ${session.author}`
@@ -282,7 +298,7 @@ export default {
           { quoted: m }
         );
       } else if (txt === '3') {
-        await sock.sendMessage(from, { audio: buf, mimetype: mime, ptt: true }, { quoted: m });
+        await sock.sendMessage(from, { audio: media, mimetype: mime, ptt: true }, { quoted: m });
       }
 
       await sock.sendMessage(from, { react: { text: '✅', key: m.key } }).catch(() => {});
