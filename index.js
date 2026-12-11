@@ -673,7 +673,31 @@ function startWeb() {
 
     inst.settings = next;
     await saveSettings(inst.settings, inst.sessionId);
+
+    const tmCmd = commands.get('timemsg');
+    if (typeof tmCmd?.onBoot === 'function') {
+      tmCmd.onBoot(inst.sock, inst).catch(() => {});
+    }
+
     res.json({ ok: true, settings: inst.settings });
+  });
+
+  app.post('/api/test-timemsg', auth, async (req, res) => {
+    try {
+      const targetSid = req.authSessionId;
+      const inst = instances.get(targetSid) || (await initInstance(targetSid));
+      const tmCmd = commands.get('timemsg');
+      if (!tmCmd || typeof tmCmd.sendNow !== 'function') {
+        return res.status(500).json({ error: 'timemsg plugin not loaded on server' });
+      }
+      await tmCmd.sendNow(inst, {
+        number: req.body?.number,
+        message: req.body?.message
+      });
+      res.json({ ok: true });
+    } catch (e) {
+      res.status(400).json({ error: e?.message || 'Failed to send test message' });
+    }
   });
 
   app.post('/api/password', auth, async (req, res) => {
