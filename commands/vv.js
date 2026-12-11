@@ -1,4 +1,4 @@
-import { downloadMediaMessage, downloadContentFromMessage } from 'baileys';
+import { downloadContentFromMessage, downloadMediaMessage } from 'baileys';
 import { saveSettings } from '../auth.js';
 
 const VV_EMOJIS = new Set(
@@ -60,20 +60,15 @@ async function streamToBuffer(stream) {
 }
 
 async function downloadVvBuffer(sock, payload, mediaObj, mediaType) {
-  // 1) Primary: downloadMediaMessage with reuploadRequest
+  // 1) Fast direct stream download (never hangs on reupload)
   try {
-    const buf = await downloadMediaMessage(
-      payload,
-      'buffer',
-      {},
-      { reuploadRequest: sock.updateMediaMessage }
-    );
+    const stream = await downloadContentFromMessage(mediaObj, mediaType);
+    const buf = await streamToBuffer(stream);
     if (buf && buf.length > 0) return buf;
   } catch {}
 
-  // 2) Fallback: downloadContentFromMessage
-  const stream = await downloadContentFromMessage(mediaObj, mediaType);
-  const buf = await streamToBuffer(stream);
+  // 2) Fallback: downloadMediaMessage
+  const buf = await downloadMediaMessage(payload, 'buffer', {});
   if (!buf || buf.length === 0) throw new Error('Empty media buffer');
   return buf;
 }
@@ -162,12 +157,10 @@ async function processQuotedViewOnce(sock, m, inst) {
   const stanzaId = contextInfo.stanzaId;
   const quoted = contextInfo.quotedMessage;
 
-  // Check quotedMessage first, then fallback to VV Cache by stanzaId
   let viewOnce = extractViewOnce(quoted);
   if (!viewOnce && stanzaId && getVvCache(inst).has(stanzaId)) {
     viewOnce = getVvCache(inst).get(stanzaId).viewOnce;
   }
-
   if (!viewOnce) return false;
 
   return await dispatchViewOnce({
@@ -214,14 +207,13 @@ export default {
     ]
   },
 
-  // Handles: 1) Caching incoming VV, 2) Auto Anti-VV, 3) Emoji Reply on VV (works even with deviceSentMessage)
   onRawMessage: async (sock, m, inst) => {
     try {
       if (!m?.message || m.key?.remoteJid === 'status@broadcast') return;
       const from = m.key.remoteJid;
       const s = inst.settings || {};
 
-      // A) Incoming View-Once message -> Cache it + Auto unlock if enabled
+      // A) Incoming View-Once -> Cache + Auto unlock
       const viewOnce = extractViewOnce(m.message);
       if (viewOnce) {
         const cache = getVvCache(inst);
@@ -244,23 +236,19 @@ export default {
         return;
       }
 
-      // B) Emoji reply check (ignores normal emoji messages 100%)
+      // B) Emoji reply on View-Once ONLY
       const inner = unwrapAll(m.message);
-      const txt =
-        inner?.conversation ||
-        inner?.extendedTextMessage?.text ||
-        '';
-
+      const txt = inner?.conversation || inner?.extendedTextMessage?.text || '';
       const clean = normalizeEmoji(txt);
       if (!clean || !VV_EMOJIS.has(clean)) return;
 
       await processQuotedViewOnce(sock, m, inst);
     } catch (e) {
       console.error(`[${inst.sessionId}] vv error:`, e?.message || e);
+      sock.sendMessage(m.key.remoteJid, { react: { text: '❌', key: m.key } }).catch(() => {});
     }
   },
 
-  // Manual command: .vv (reply) | .vv on/off | .vv target | .vv scope
   run: async (sock, m, ctx) => {
     const inst = ctx.inst;
     const s = inst.settings;
@@ -291,8 +279,8 @@ export default {
       const handled = await processQuotedViewOnce(sock, m, inst);
       if (handled) return;
     } catch (e) {
-      sock.sendMessage(ctx.from, { react: { text: '⚠️', key: m.key } }).catch(() => {});
-      return ctx.reply(`❌ Could not decrypt view-once (${e.message})`);
+      sock.sendMessage(ctx.from, { react: { text: '❌', key: m.key } }).catch(() => {});
+      return ctx.reply(`❌ VV Error: ${e?.message || e}`);
     }
 
     await ctx.reply(
