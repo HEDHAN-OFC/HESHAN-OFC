@@ -118,7 +118,7 @@ input:focus,select:focus,textarea:focus{border-color:var(--pri);box-shadow:0 0 0
     <div class="sec">Daily Time Messages (SL Time)</div>
     <div class="toggle">
       <span>Enable Daily Time Messages</span>
-      <label class="sw" style="margin:0"><input type="checkbox" id="timeMsgEnabled"><span class="sl"></span></label>
+      <label class="sw" style="margin:0"><input type="checkbox" id="timeMsgEnabled" onchange="save(true)"><span class="sl"></span></label>
     </div>
 
     <div class="tm-box">
@@ -219,9 +219,9 @@ function renderTimeMessages(){
 
 function toggleShowAllTm(){showAllTm=!showAllTm;renderTimeMessages()}
 function toggleTextExpand(id){if(expandedTexts.has(id))expandedTexts.delete(id);else expandedTexts.add(id);renderTimeMessages()}
-function toggleTmItem(idx,val){if(timeMessages[idx])timeMessages[idx].enabled=val}
+async function toggleTmItem(idx,val){if(timeMessages[idx]){timeMessages[idx].enabled=val;await save(true)}}
 
-function addOrUpdateTimeMsg(){
+async function addOrUpdateTimeMsg(){
   const num=normPhone($('tmNumber').value);
   const time=($('tmTime').value||'').trim();
   const text=($('tmText').value||'').trim();
@@ -233,13 +233,12 @@ function addOrUpdateTimeMsg(){
   if(editingTmIdx>=0&&timeMessages[editingTmIdx]){
     timeMessages[editingTmIdx]={...timeMessages[editingTmIdx],number:num,time,message:text};
     cancelEditTimeMsg();
-    say('Updated! Click "Save Configuration" to apply.');
   }else{
     timeMessages.push({id:'tm_'+Date.now()+'_'+Math.random().toString(36).slice(2,6),number:num,time,message:text,enabled:true});
     $('tmNumber').value='';$('tmText').value='';
-    say('Added! Click "Save Configuration" below to persist.');
   }
   renderTimeMessages();
+  await save(true);
 }
 
 function editTmItem(idx){
@@ -262,11 +261,11 @@ function cancelEditTimeMsg(){
   $('tmCancelBtn').classList.add('hide');
 }
 
-function deleteTmItem(idx){
+async function deleteTmItem(idx){
   if(editingTmIdx===idx)cancelEditTimeMsg();
   timeMessages.splice(idx,1);
   renderTimeMessages();
-  say('Removed! Click "Save Configuration" to confirm.');
+  await save(true);
 }
 
 function renderDynamic(schemas,settings){
@@ -315,7 +314,7 @@ async function load(){
   }catch{logout()}
 }
 
-async function save(){
+async function save(isQuick=false){
   try{
     const payload={
       botName:$('botName').value,
@@ -335,7 +334,7 @@ async function save(){
       }
     }
     await api('/api/settings',payload);
-    say('Saved to database! Settings will persist across restarts.');
+    say(isQuick?'Schedule saved!':'Saved to database! Settings will persist across restarts.');
   }catch(e){say(e.message,true)}
 }
 
