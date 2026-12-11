@@ -6,7 +6,7 @@ let schedulerStarted = false;
 const activeInstances = new Map();
 const sentTracker = new Map();
 
-function getSLTimeParts() {
+function getSLNow() {
   const now = new Date();
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Asia/Colombo',
@@ -15,14 +15,17 @@ function getSLTimeParts() {
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
+    second: '2-digit',
     hour12: false
   }).formatToParts(now);
 
   const map = {};
   for (const p of parts) map[p.type] = p.value;
-  const hh = map.hour === '24' ? '00' : map.hour;
+  const hh = Number(map.hour === '24' ? '0' : map.hour);
+  const mm = Number(map.minute);
   return {
-    hhmm: `${hh}:${map.minute}`,
+    hhmm: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`,
+    totalMins: hh * 60 + mm,
     dateStr: `${map.year}-${map.month}-${map.day}`
   };
 }
@@ -68,6 +71,12 @@ function normalizeTime(raw) {
   return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
 }
 
+function parseTimeToMins(hhmm) {
+  const m = String(hhmm || '').match(/^(\d{2}):(\d{2})$/);
+  if (!m) return -1;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
 function ensureList(settings) {
   if (!Array.isArray(settings.timeMessages)) {
     settings.timeMessages = [];
@@ -75,8 +84,34 @@ function ensureList(settings) {
   return settings.timeMessages;
 }
 
+export async function dispatchTimeMessage(inst, item) {
+  const sock = getLiveSock(inst, null);
+  if (!sock || inst?.connState !== 'connected') {
+    throw new Error('Bot WhatsApp is not connected right now');
+  }
+
+  const num = normalizePhone(item?.number);
+  const text = String(item?.message || '').trim();
+  if (!num || !text) {
+    throw new Error('Invalid phone number or empty message');
+  }
+
+  let targetJid = `${num}@s.whatsapp.net`;
+  try {
+    if (typeof sock.onWhatsApp === 'function') {
+      const [info] = await sock.onWhatsApp(num);
+      if (info?.exists && info?.jid) {
+        targetJid = info.jid;
+      }
+    }
+  } catch {}
+
+  await sock.sendMessage(targetJid, { text });
+  return targetJid;
+}
+
 async function runSchedulerTick() {
-  const { hhmm, dateStr } = getSLTimeParts();
+  const { totalMins, dateStr } = getSLNow();
 
   if (sentTracker.size > 500) {
     for (const [k, ts] of sentTracker.entries()) {
@@ -95,7 +130,13 @@ async function runSchedulerTick() {
       const list = Array.isArray(s.timeMessages) ? s.timeMessages : [];
       for (const item of list) {
         if (!item || item.enabled === false) continue;
-        if (String(item.time || '').trim() !== hhmm) continue;
+
+        const targetMins = parseTimeToMins(item.time);
+        if (targetMins < 0) continue;
+
+        // Trigger on exact minute OR within 2-minute catch-up window if socket just reconnected
+        const diff = totalMins - targetMins;
+        if (diff < 0 || diff > 2) continue;
 
         const num = normalizePhone(item.number);
         const text = String(item.message || '').trim();
@@ -105,11 +146,13 @@ async function runSchedulerTick() {
         if (sentTracker.has(key)) continue;
         sentTracker.set(key, Date.now());
 
-        const jid = `${num}@s.whatsapp.net`;
-        await sock.sendMessage(jid, { text }).catch((err) => {
+        try {
+          await dispatchTimeMessage(inst, item);
+          console.log(`✅ [${sid}] Daily TimeMsg sent to +${num} at ${item.time}`);
+        } catch (err) {
           sentTracker.delete(key);
-          console.error(`[${sid}] timemsg send error (${num}):`, err?.message || err);
-        });
+          console.error(`❌ [${sid}] TimeMsg send failed (+${num}):`, err?.message || err);
+        }
       }
     } catch (e) {
       console.error(`[${sid}] timemsg tick error:`, e?.message || e);
@@ -122,7 +165,7 @@ function startSchedulerLoop() {
   schedulerStarted = true;
   setInterval(() => {
     runSchedulerTick().catch(() => {});
-  }, 15000);
+  }, 5000); // Check every 5 seconds
 }
 
 function registerInstance(inst) {
@@ -174,7 +217,7 @@ export default {
     }
 
     if (sub === 'list') {
-      const { hhmm } = getSLTimeParts();
+      const { hhmm } = getSLNow();
       if (!list.length) {
         return ctx.reply(
           `📭 No daily scheduled messages yet.\n🕒 Current SL Time: *${format12Hour(hhmm)}*\n\n${FOOTER}`
@@ -249,7 +292,7 @@ export default {
       );
     }
 
-    const { hhmm } = getSLTimeParts();
+    const { hhmm } = getSLNow();
     return ctx.reply(
       `⏰ *DAILY TIME MESSAGE SCHEDULER*\n` +
       `──────────────────\n` +
