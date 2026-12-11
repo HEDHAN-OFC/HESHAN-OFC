@@ -3,8 +3,8 @@ import { saveSettings } from '../auth.js';
 const FOOTER = '> *ᴩᴏᴡᴇᴇʀᴇᴅ ʙʏ ʜᴇꜱʜᴀɴ ᴏꜰᴄ*';
 
 let schedulerStarted = false;
-const activeInstances = new Map(); // sessionId -> inst
-const sentTracker = new Map(); // `${sessionId}:${itemId}:${YYYY-MM-DD}` -> timestamp
+const activeInstances = new Map();
+const sentTracker = new Map();
 
 function getSLTimeParts() {
   const now = new Date();
@@ -27,6 +27,15 @@ function getSLTimeParts() {
   };
 }
 
+function format12Hour(hhmm) {
+  const m = String(hhmm || '').match(/^(\d{2}):(\d{2})$/);
+  if (!m) return hhmm;
+  let h = Number(m[1]);
+  const ampm = h >= 12 ? 'PM' : 'AM';
+  h = h % 12 || 12;
+  return `${h}:${m[2]} ${ampm}`;
+}
+
 function getLiveSock(inst, fallbackSock) {
   return inst?.sock || fallbackSock;
 }
@@ -41,11 +50,21 @@ function normalizePhone(raw) {
 }
 
 function normalizeTime(raw) {
-  const m = String(raw || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  const str = String(raw || '').trim().toUpperCase();
+  const m = str.match(/^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/);
   if (!m) return '';
-  const hh = Number(m[1]);
+  let hh = Number(m[1]);
   const mm = Number(m[2]);
-  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return '';
+  const period = m[3];
+
+  if (mm < 0 || mm > 59) return '';
+  if (period) {
+    if (hh < 1 || hh > 12) return '';
+    if (period === 'PM' && hh !== 12) hh += 12;
+    if (period === 'AM' && hh === 12) hh = 0;
+  } else {
+    if (hh < 0 || hh > 23) return '';
+  }
   return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
 }
 
@@ -88,7 +107,7 @@ async function runSchedulerTick() {
 
         const jid = `${num}@s.whatsapp.net`;
         await sock.sendMessage(jid, { text }).catch((err) => {
-          sentTracker.delete(key); // retry on next tick if failed
+          sentTracker.delete(key);
           console.error(`[${sid}] timemsg send error (${num}):`, err?.message || err);
         });
       }
@@ -112,7 +131,6 @@ function registerInstance(inst) {
   startSchedulerLoop();
 }
 
-// Start background loop immediately on module load
 startSchedulerLoop();
 
 export default {
@@ -146,7 +164,6 @@ export default {
       return ctx.reply('❌ Only the bot owner can manage Daily Time Messages.');
     }
 
-    // 1) Toggle ON / OFF
     if (sub === 'on' || sub === 'off') {
       s.timeMsgEnabled = sub === 'on';
       await saveSettings(s, inst.sessionId);
@@ -156,23 +173,24 @@ export default {
       );
     }
 
-    // 2) List all scheduled messages
     if (sub === 'list') {
       const { hhmm } = getSLTimeParts();
       if (!list.length) {
-        return ctx.reply(`📭 No daily scheduled messages yet.\n🕒 Current SL Time: *${hhmm}*\n\n${FOOTER}`);
+        return ctx.reply(
+          `📭 No daily scheduled messages yet.\n🕒 Current SL Time: *${format12Hour(hhmm)}*\n\n${FOOTER}`
+        );
       }
       const rows = list
         .map(
           (x, i) =>
-            `*${i + 1}.* ${x.enabled !== false ? '✅' : '⏸️'} *+${x.number}* at *${x.time}*\n` +
+            `*${i + 1}.* ${x.enabled !== false ? '✅' : '⏸️'} *+${x.number}* at *${format12Hour(x.time)}*\n` +
             `   └ _${String(x.message).slice(0, 60)}${x.message.length > 60 ? '...' : ''}_`
         )
         .join('\n\n');
 
       return ctx.reply(
         `⏰ *SCHEDULED DAILY MESSAGES (${list.length})*\n` +
-        `Status: ${s.timeMsgEnabled !== false ? 'ON ✅' : 'OFF ❌'} | SL Time: *${hhmm}*\n` +
+        `Status: ${s.timeMsgEnabled !== false ? 'ON ✅' : 'OFF ❌'} | SL Time: *${format12Hour(hhmm)}*\n` +
         `──────────────────\n` +
         `${rows}\n\n` +
         `_Delete: ${ctx.prefix}timemsg del <number>_\n\n` +
@@ -180,7 +198,6 @@ export default {
       );
     }
 
-    // 3) Delete by index: .timemsg del 1
     if (sub === 'del' || sub === 'delete' || sub === 'rm') {
       const idx = Number(ctx.args[1]) - 1;
       if (!Number.isInteger(idx) || idx < 0 || idx >= list.length) {
@@ -189,16 +206,15 @@ export default {
       const removed = list.splice(idx, 1)[0];
       await saveSettings(s, inst.sessionId);
       return ctx.reply(
-        `🗑️ *Deleted Schedule*\n• To: +${removed.number}\n• Time: ${removed.time}\n\n${FOOTER}`
+        `🗑️ *Deleted Schedule*\n• To: +${removed.number}\n• Time: ${format12Hour(removed.time)}\n\n${FOOTER}`
       );
     }
 
-    // 4) Add new schedule: .timemsg 94701234567 | 08:30 | Good Morning!
     if (rawText.includes('|')) {
       const parts = rawText.split('|').map((p) => p.trim());
       if (parts.length < 3) {
         return ctx.reply(
-          `⚠️ *Invalid Format*\nUse:\n*${ctx.prefix}timemsg 94701234567 | 08:30 | Your message here*`
+          `⚠️ *Invalid Format*\nUse:\n*${ctx.prefix}timemsg 94701234567 | 11:30 PM | Your message here*`
         );
       }
 
@@ -207,7 +223,7 @@ export default {
       const message = parts.slice(2).join(' | ').trim();
 
       if (!num) return ctx.reply('⚠️ Invalid phone number (e.g. 94701234567).');
-      if (!time) return ctx.reply('⚠️ Invalid time format. Use 24-hour *HH:MM* (e.g. 08:30 or 21:15).');
+      if (!time) return ctx.reply('⚠️ Invalid time format. Use *11:30 PM* or *23:30*.');
       if (!message) return ctx.reply('⚠️ Message text cannot be empty.');
 
       if (s.timeMsgEnabled === undefined) s.timeMsgEnabled = true;
@@ -226,7 +242,7 @@ export default {
         `⏰ *DAILY MESSAGE SCHEDULED*\n` +
         `──────────────────\n` +
         `📱 *Number :* +${num}\n` +
-        `🕒 *Time   :* ${time} (SL Time)\n` +
+        `🕒 *Time   :* ${format12Hour(time)} (SL Time)\n` +
         `💬 *Message:* ${message}\n` +
         `──────────────────\n` +
         `${FOOTER}`
@@ -238,10 +254,10 @@ export default {
       `⏰ *DAILY TIME MESSAGE SCHEDULER*\n` +
       `──────────────────\n` +
       `• *Status:* ${s.timeMsgEnabled !== false ? 'ON ✅' : 'OFF ❌'}\n` +
-      `• *Current SL Time:* ${hhmm}\n` +
+      `• *Current SL Time:* ${format12Hour(hhmm)}\n` +
       `• *Active Schedules:* ${list.length}\n\n` +
       `*Add New Schedule:*\n` +
-      `${ctx.prefix}timemsg 94701234567 | 08:30 | Good Morning!\n\n` +
+      `${ctx.prefix}timemsg 94701234567 | 11:30 PM | Good Night!\n\n` +
       `*Other Commands:*\n` +
       `• ${ctx.prefix}timemsg list\n` +
       `• ${ctx.prefix}timemsg del 1\n` +
