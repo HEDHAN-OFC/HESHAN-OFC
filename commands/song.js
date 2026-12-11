@@ -42,7 +42,7 @@ function sanitizeFilename(name) {
   );
 }
 
-async function fetchWithTimeout(url, opts = {}, ms = 25000) {
+async function fetchWithTimeout(url, opts = {}, ms = 30000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ms);
   try {
@@ -80,34 +80,12 @@ function extractYtInitialData(html) {
 
 async function searchYouTube(query) {
   try {
-    const apiRes = await fetchWithTimeout(
-      `${API_ORIGIN}/api/v1/youtube/search?query=${encodeURIComponent(query)}&api_key=${encodeURIComponent(API_KEY)}`,
-      { headers: { 'User-Agent': 'Mozilla/5.0' } },
-      15000
-    );
-    if (apiRes.ok) {
-      const j = await apiRes.json().catch(() => null);
-      const first = j?.data?.[0] || j?.results?.[0] || j?.result || (Array.isArray(j) ? j[0] : null);
-      if (first?.videoId || first?.id) {
-        const vid = first.videoId || first.id;
-        return {
-          videoId: vid,
-          url: `https://www.youtube.com/watch?v=${vid}`,
-          title: first.title || 'Unknown Title',
-          author: first.author || first.channel || 'YouTube',
-          duration: first.duration || 'N/A',
-          thumbnail: first.thumbnail || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`
-        };
-      }
-    }
-  } catch {}
-
-  try {
     const res = await fetchWithTimeout(
       `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`,
       {
         headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
           'Accept-Language': 'en-US,en;q=0.9'
         }
       },
@@ -118,7 +96,8 @@ async function searchYouTube(query) {
     const data = extractYtInitialData(html);
     if (!data) return null;
 
-    const sections = data?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
+    const sections =
+      data?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
     for (const sec of sections) {
       const items = sec?.itemSectionRenderer?.contents || [];
       for (const item of items) {
@@ -154,113 +133,53 @@ async function fetchOEmbed(ytUrl) {
   }
 }
 
-function normalizeUrl(val) {
-  const s = String(val || '').trim();
-  if (/^https?:\/\//i.test(s)) return s;
-  if (s.startsWith('/')) return `${API_ORIGIN}${s}`;
-  return null;
-}
-
-function isIgnoredUrl(u, key = '') {
-  const kl = String(key).toLowerCase();
-  return (
-    /ytimg\.com|youtube\.com\/watch|youtube\.com\/@|youtube\.com\/channel|youtu\.be\/|\.(jpg|jpeg|png|webp|gif|svg)(\?|$)/i.test(u) ||
-    kl.includes('thumb') ||
-    kl.includes('image') ||
-    kl.includes('avatar') ||
-    kl.includes('channel')
-  );
-}
-
-function findDownloadUrl(obj) {
-  if (!obj || typeof obj !== 'object') return null;
-
-  const preferred = [];
-  const fallback = [];
-  const seen = new Set();
-
-  function walk(node) {
-    if (!node || typeof node !== 'object' || seen.has(node)) return;
-    seen.add(node);
-    if (Array.isArray(node)) {
-      for (const item of node) walk(item);
-      return;
-    }
-    for (const [k, v] of Object.entries(node)) {
-      const kl = k.toLowerCase();
-      if (typeof v === 'string') {
-        const u = normalizeUrl(v);
-        if (!u || isIgnoredUrl(u, kl)) continue;
-        if (
-          kl.includes('download') ||
-          kl.includes('mp3') ||
-          kl.includes('audio') ||
-          kl.includes('dl') ||
-          kl.includes('link') ||
-          kl.includes('url') ||
-          kl.includes('file') ||
-          kl.includes('stream')
-        ) {
-          preferred.push(u);
-        } else {
-          fallback.push(u);
-        }
-      } else if (v && typeof v === 'object') {
-        walk(v);
-      }
-    }
-  }
-
-  walk(obj);
-  return preferred[0] || fallback[0] || null;
-}
-
 async function fetchMp3Audio(ytUrl) {
-  const qualities = ['320kbps', '128kbps'];
-  let lastDebug = 'No response';
+  const endpoint = `${YT_MP3_API}?url=${encodeURIComponent(ytUrl)}&quality=320kbps&api_key=${encodeURIComponent(API_KEY)}`;
 
-  for (const q of qualities) {
-    const endpoint = `${YT_MP3_API}?url=${encodeURIComponent(ytUrl)}&quality=${encodeURIComponent(q)}&api_key=${encodeURIComponent(API_KEY)}`;
-    try {
-      const res = await fetchWithTimeout(
-        endpoint,
-        { headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json, audio/*, */*' } },
-        60000
-      );
-      const ct = (res.headers.get('content-type') || '').toLowerCase();
+  const res = await fetchWithTimeout(
+    endpoint,
+    { headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' } },
+    30000
+  );
 
-      if (res.ok && (ct.includes('audio/') || ct.includes('application/octet-stream'))) {
-        const buf = Buffer.from(await res.arrayBuffer());
-        if (buf.length) return { media: buf, mime: 'audio/mpeg', isUrl: false };
-        lastDebug = `HTTP ${res.status} empty audio stream`;
-        continue;
-      }
-
-      const rawText = await res.text().catch(() => '');
-      let json = null;
-      try {
-        json = JSON.parse(rawText);
-      } catch {}
-
-      console.log(`[song] API (${q}) HTTP ${res.status}:`, rawText.slice(0, 500));
-
-      if (!res.ok) {
-        lastDebug = `HTTP ${res.status} (${q}): ${json?.error || json?.message || rawText.slice(0, 140)}`;
-        continue;
-      }
-
-      const dlUrl = findDownloadUrl(json);
-      if (dlUrl) {
-        return { media: dlUrl, mime: 'audio/mpeg', isUrl: true };
-      }
-
-      lastDebug = `No link in response (${q}): ${rawText.slice(0, 160)}`;
-    } catch (err) {
-      lastDebug = err?.name === 'AbortError' ? `Timeout (${q})` : (err?.message || 'Fetch error');
-    }
+  if (!res.ok) {
+    throw new Error(`API HTTP ${res.status}`);
   }
 
-  throw new Error(lastDebug);
+  const json = await res.json();
+  const dlUrl = json?.data?.download_url;
+
+  if (!json?.status || !dlUrl) {
+    throw new Error(json?.error || json?.message || 'Download link not found');
+  }
+
+  // Download audio buffer from the worker proxy URL
+  const dlRes = await fetchWithTimeout(
+    dlUrl,
+    { headers: { 'User-Agent': 'Mozilla/5.0' } },
+    45000
+  );
+
+  if (!dlRes.ok) {
+    throw new Error(`CDN HTTP ${dlRes.status}`);
+  }
+
+  const ct = (dlRes.headers.get('content-type') || '').toLowerCase();
+  const buf = Buffer.from(await dlRes.arrayBuffer());
+  if (!buf.length) throw new Error('Empty audio file');
+
+  const isM4a =
+    ct.includes('mp4') ||
+    ct.includes('m4a') ||
+    dlUrl.toLowerCase().includes('mime=audio%2fmp4') ||
+    dlUrl.toLowerCase().includes('.m4a');
+
+  return {
+    buffer: buf,
+    mime: isM4a ? 'audio/mp4' : 'audio/mpeg',
+    ext: isM4a ? 'm4a' : 'mp3',
+    title: json?.data?.title || null
+  };
 }
 
 export default {
@@ -268,6 +187,7 @@ export default {
   alias: ['play', 'music', 'mp3', 'ytmp3'],
   desc: 'Search and download YouTube songs as Audio, Document, or Voice Note',
 
+  // Strictly handles 1 / 2 / 3 ONLY when replying directly to an active .song card
   onRawMessage: async (sock, m, inst) => {
     try {
       if (!m?.message || m.key?.remoteJid === 'status@broadcast') return;
@@ -290,27 +210,34 @@ export default {
 
       const from = m.key.remoteJid;
       await sock.sendMessage(from, { react: { text: '⬇️', key: m.key } }).catch(() => {});
-      await sock.sendMessage(from, { text: '⏳ *Downloading...*\nPlease wait a moment.' }, { quoted: m }).catch(() => {});
 
-      const result = await fetchMp3Audio(session.url);
-      const safeName = sanitizeFilename(session.title);
-      const audioSource = result.isUrl ? { url: result.media } : result.media;
+      const { buffer, mime, ext, title } = await fetchMp3Audio(session.url);
+      const finalTitle = title || session.title;
+      const safeName = sanitizeFilename(finalTitle);
 
       if (txt === '1') {
-        await sock.sendMessage(from, { audio: audioSource, mimetype: result.mime, ptt: false }, { quoted: m });
+        await sock.sendMessage(
+          from,
+          { audio: buffer, mimetype: mime, ptt: false },
+          { quoted: m }
+        );
       } else if (txt === '2') {
         await sock.sendMessage(
           from,
           {
-            document: audioSource,
-            mimetype: result.mime,
-            fileName: `${safeName}.mp3`,
-            caption: `🎵 *${session.title}*\n👤 ${session.author}`
+            document: buffer,
+            mimetype: mime,
+            fileName: `${safeName}.${ext}`,
+            caption: `🎵 *${finalTitle}*\n👤 ${session.author}`
           },
           { quoted: m }
         );
       } else if (txt === '3') {
-        await sock.sendMessage(from, { audio: audioSource, mimetype: result.mime, ptt: true }, { quoted: m });
+        await sock.sendMessage(
+          from,
+          { audio: buffer, mimetype: mime, ptt: true },
+          { quoted: m }
+        );
       }
 
       await sock.sendMessage(from, { react: { text: '✅', key: m.key } }).catch(() => {});
