@@ -1,7 +1,6 @@
 import { downloadContentFromMessage } from 'baileys';
 import { saveSettings } from '../auth.js';
 
-// View-Once unlock trigger emojis (normalized without variation selector)
 const VV_EMOJIS = new Set(
   [
     '🌝', '😁', '❤️', '💗', '😗', '🥺', '🤭', '💔', '🎭', '😹',
@@ -10,9 +9,7 @@ const VV_EMOJIS = new Set(
   ].map((e) => e.replace(/\uFE0F/g, ''))
 );
 
-function normalizeEmoji(str) {
-  return String(str || '').trim().replace(/\uFE0F/g, '');
-}
+const normalizeEmoji = (str) => String(str || '').trim().replace(/\uFE0F/g, '');
 
 function allowScope(scope, jid) {
   const isGroup = String(jid || '').endsWith('@g.us');
@@ -33,32 +30,44 @@ async function streamToBuffer(stream) {
   return Buffer.concat(chunks);
 }
 
-function unwrapMessage(raw) {
+// Unwrap all possible Baileys v7 wrappers (including deviceSentMessage)
+function unwrapAll(raw) {
   let msg = raw;
-  for (let i = 0; i < 4; i++) {
-    if (msg?.ephemeralMessage?.message) msg = msg.ephemeralMessage.message;
-    else if (msg?.viewOnceMessage?.message) msg = msg.viewOnceMessage.message;
-    else if (msg?.viewOnceMessageV2?.message) msg = msg.viewOnceMessageV2.message;
-    else if (msg?.viewOnceMessageV2Extension?.message) msg = msg.viewOnceMessageV2Extension.message;
+  for (let i = 0; i < 6; i++) {
+    if (!msg || typeof msg !== 'object') break;
+    if (msg.deviceSentMessage?.message) msg = msg.deviceSentMessage.message;
+    else if (msg.ephemeralMessage?.message) msg = msg.ephemeralMessage.message;
+    else if (msg.viewOnceMessage?.message) msg = msg.viewOnceMessage.message;
+    else if (msg.viewOnceMessageV2?.message) msg = msg.viewOnceMessageV2.message;
+    else if (msg.viewOnceMessageV2Extension?.message) msg = msg.viewOnceMessageV2Extension.message;
     else break;
   }
   return msg;
 }
 
-function isViewOnceMsg(raw) {
-  if (!raw) return false;
-  if (raw.viewOnceMessage || raw.viewOnceMessageV2 || raw.viewOnceMessageV2Extension) return true;
-  const inner = raw.ephemeralMessage?.message || raw;
-  if (inner?.viewOnceMessage || inner?.viewOnceMessageV2 || inner?.viewOnceMessageV2Extension) return true;
-  return Boolean(
-    inner?.imageMessage?.viewOnce ||
-    inner?.videoMessage?.viewOnce ||
-    inner?.audioMessage?.viewOnce
+// Extract quotedMessage even when wrapped in deviceSentMessage / ephemeralMessage
+function getQuotedMessage(raw) {
+  const msg = unwrapAll(raw);
+  return (
+    msg?.extendedTextMessage?.contextInfo?.quotedMessage ||
+    msg?.imageMessage?.contextInfo?.quotedMessage ||
+    msg?.videoMessage?.contextInfo?.quotedMessage ||
+    null
   );
 }
 
+// Deep check if a message is View-Once
+function isViewOnceMsg(raw, depth = 0) {
+  if (!raw || typeof raw !== 'object' || depth > 6) return false;
+  if (raw.viewOnceMessage || raw.viewOnceMessageV2 || raw.viewOnceMessageV2Extension) return true;
+  if (raw.imageMessage?.viewOnce || raw.videoMessage?.viewOnce || raw.audioMessage?.viewOnce) return true;
+  if (raw.deviceSentMessage?.message) return isViewOnceMsg(raw.deviceSentMessage.message, depth + 1);
+  if (raw.ephemeralMessage?.message) return isViewOnceMsg(raw.ephemeralMessage.message, depth + 1);
+  return false;
+}
+
 async function sendUnlocked(sock, targetJid, rawMsg, header, quoted) {
-  const msg = unwrapMessage(rawMsg);
+  const msg = unwrapAll(rawMsg);
   if (!msg) return false;
 
   if (msg.imageMessage) {
@@ -153,10 +162,7 @@ export default {
       const clean = normalizeEmoji(text);
       if (!VV_EMOJIS.has(clean)) return;
 
-      let msg = m.message;
-      if (msg?.ephemeralMessage) msg = msg.ephemeralMessage.message;
-      const quoted = msg?.extendedTextMessage?.contextInfo?.quotedMessage;
-
+      const quoted = getQuotedMessage(m.message);
       if (!quoted || !isViewOnceMsg(quoted)) return;
 
       const s = inst.settings || {};
@@ -181,10 +187,7 @@ export default {
     const s = inst.settings;
     const [sub, val] = ctx.args.map((x) => String(x || '').toLowerCase());
 
-    let msg = m.message;
-    if (msg?.ephemeralMessage) msg = msg.ephemeralMessage.message;
-    const quoted = msg?.extendedTextMessage?.contextInfo?.quotedMessage;
-
+    const quoted = getQuotedMessage(m.message);
     if (quoted && !sub) {
       if (!isViewOnceMsg(quoted)) return ctx.reply('⚠️ View-Once message එකකට reply කරලා ගහන්න.');
       const destJid = resolveTargetJid(sock, s.vvTarget || 'inbox', ctx.from);
@@ -196,6 +199,7 @@ export default {
         destJid === ctx.from ? m : null
       );
       if (ok) return;
+      return ctx.reply('❌ View-Once media එක download කරන්න බැරි වුණා (දැනටමත් expire වෙලා ඇති).');
     }
 
     if (sub === 'on' || sub === 'off') {
