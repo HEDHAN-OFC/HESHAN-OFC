@@ -33,10 +33,10 @@ const SettingModel = mongoose.models.WaSetting || mongoose.model('WaSetting', se
 
 const serialize = (obj) => JSON.stringify(obj, BufferJSON.replacer);
 const deserialize = (str) => JSON.parse(str, BufferJSON.reviver);
-const genPass = () => crypto.randomBytes(4).toString('hex');
+const genPass = () => crypto.randomBytes(4).toString('hex').toUpperCase();
 
 export async function useMongoAuthState(sessionId) {
-  const sid = String(sessionId || 'bot_default');
+  const sid = String(sessionId || 'bot_default').trim();
   const credsDoc = await AuthModel.findOne({ sessionId: sid, key: 'creds' }).lean();
   const creds = credsDoc ? deserialize(credsDoc.data) : initAuthCreds();
   const keyCache = new Map();
@@ -101,16 +101,45 @@ export async function useMongoAuthState(sessionId) {
     clear: async () => {
       keyCache.clear();
       await AuthModel.deleteMany({ sessionId: sid });
+      await SettingModel.updateOne(
+        { sessionId: sid },
+        {
+          $set: {
+            linkedNumber: '',
+            linkedAt: null,
+            webPassword: genPass()
+          }
+        }
+      );
     }
   };
 }
 
 export async function markSessionLinked(sessionId, botNumber = '') {
-  const sid = String(sessionId || 'bot_default');
+  const sid = String(sessionId || 'bot_default').trim();
   const cleanNum = String(botNumber || '').replace(/\D/g, '');
+
+  // Unlink same phone number from any stale older sessions
+  if (cleanNum) {
+    await SettingModel.updateMany(
+      { linkedNumber: cleanNum, sessionId: { $ne: sid } },
+      { $set: { linkedNumber: '', linkedAt: null } }
+    );
+  }
+
+  const existing = await SettingModel.findOne({ sessionId: sid }).lean();
+  const pass = existing?.webPassword || genPass();
+
   await SettingModel.updateOne(
     { sessionId: sid },
-    { $set: { sessionId: sid, linkedNumber: cleanNum, linkedAt: new Date() } },
+    {
+      $set: {
+        sessionId: sid,
+        linkedNumber: cleanNum,
+        linkedAt: new Date(),
+        webPassword: pass
+      }
+    },
     { upsert: true }
   );
 }
@@ -122,7 +151,7 @@ export async function findSessionByNumber(phoneNumber) {
 }
 
 export async function loadSettings(defaults, sessionId, pluginDefaults = {}) {
-  const sid = String(sessionId || 'bot_default');
+  const sid = String(sessionId || 'bot_default').trim();
   const doc = await SettingModel.findOne({ sessionId: sid }).lean();
   const pass = doc?.webPassword || genPass();
 
@@ -151,7 +180,7 @@ export async function loadSettings(defaults, sessionId, pluginDefaults = {}) {
 }
 
 export async function saveSettings(nextSettings, sessionId) {
-  const sid = String(sessionId || 'bot_default');
+  const sid = String(sessionId || 'bot_default').trim();
   const { botName, prefix, mode, autoRead, ...extra } = nextSettings || {};
   await SettingModel.updateOne(
     { sessionId: sid },
@@ -169,7 +198,7 @@ export async function saveSettings(nextSettings, sessionId) {
 }
 
 export async function getPassword(sessionId) {
-  const sid = String(sessionId || 'bot_default');
+  const sid = String(sessionId || 'bot_default').trim();
   const doc = await SettingModel.findOne({ sessionId: sid }).lean();
   if (doc?.webPassword) return doc.webPassword;
   const pass = genPass();
@@ -182,7 +211,7 @@ export async function getPassword(sessionId) {
 }
 
 export async function regenPassword(sessionId) {
-  const sid = String(sessionId || 'bot_default');
+  const sid = String(sessionId || 'bot_default').trim();
   const pass = genPass();
   await SettingModel.updateOne(
     { sessionId: sid },
