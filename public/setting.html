@@ -128,7 +128,7 @@ input:focus,select:focus,textarea:focus{border-color:var(--pri);box-shadow:0 0 0
           <input type="tel" inputmode="numeric" id="tmNumber" placeholder="94701234567">
         </div>
         <div>
-          <label style="margin-top:0">Daily Time</label>
+          <label style="margin-top:0">Daily Time (AM / PM)</label>
           <input type="time" id="tmTime" value="08:00">
         </div>
       </div>
@@ -167,6 +167,14 @@ if(urlSid)$('phoneWrap').classList.add('hide');
 function say(t,err=false){$('msg').textContent=t||'';$('msg').style.color=err?'#ef4444':'#10b981'}
 function fmtUp(s){const h=Math.floor(s/3600),m=Math.floor((s%3600)/60);return h>0?`${h}h ${m}m`:`${m}m`}
 function escHtml(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
+function fmt12(t){
+  const m=String(t||'').match(/^(\d{2}):(\d{2})$/);
+  if(!m)return t;
+  let h=Number(m[1]);
+  const ap=h>=12?'PM':'AM';
+  h=h%12||12;
+  return `${h}:${m[2]} ${ap}`;
+}
 
 async function api(url,body){
   const r=await fetch(url,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','x-token':token},body:body?JSON.stringify(body):undefined});
@@ -198,7 +206,7 @@ function renderTimeMessages(){
 
     return `<div class="tm-item">
       <div class="tm-top">
-        <span class="tm-meta">+${escHtml(item.number)} • ${escHtml(item.time)}</span>
+        <span class="tm-meta">+${escHtml(item.number)} • ${escHtml(fmt12(item.time))}</span>
         <label class="sw sm" style="margin:0"><input type="checkbox" ${item.enabled!==false?'checked':''} onchange="toggleTmItem(${idx},this.checked)"><span class="sl"></span></label>
       </div>
       <div class="tm-body">${escHtml(shownText)}${isLong?` <span style="color:#fb7185;font-size:11.5px;font-weight:600;cursor:pointer" onclick="toggleTextExpand('${escHtml(item.id)}')">${isExpanded?'[Show less]':'[Read more]'}</span>`:''}</div>
