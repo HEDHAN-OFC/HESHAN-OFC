@@ -1,14 +1,27 @@
-const API_KEY = 'chama_api_9c55e3c6d014abbdf65054f9046a920b';
-const API_ORIGIN = 'https://api.chamindu.site';
-const SESSION_TTL_MS = 15 * 60 * 1000;
+import axios from 'axios';
+import fs from 'fs/promises';
+import path from 'path';
+import os from 'os';
+import ffmpeg from 'fluent-ffmpeg';
+import ffmpegPath from 'ffmpeg-static';
+import yts from 'yt-search';
+
+if (ffmpegPath) {
+  ffmpeg.setFfmpegPath(ffmpegPath);
+}
+
+const API_KEY = process.env.CHAMA_API_KEY || 'chama_api_9c55e3c6d014abbdf65054f9046a920b';
+const FOOTER = '> *ᴩᴏᴡᴇᴇʀᴇᴅ ʙʏ ʜᴇꜱʜᴀɴ ᴏꜰᴄ*';
+const SESSION_TTL_MS = 10 * 60 * 1000;
 const MAX_SESSIONS = 100;
 
-const GLOBAL_SESSIONS = new Map();
+const pendingByCard = new Map();
 
-function getSongSessions(inst) {
-  if (!inst) return GLOBAL_SESSIONS;
-  if (!inst._songSessions) inst._songSessions = new Map();
-  return inst._songSessions;
+function getBotKey(sock, inst) {
+  if (inst?.sessionId) return inst.sessionId;
+  const num = String(sock?.user?.id || '').split(':')[0].split('@')[0];
+  const lid = String(sock?.user?.lid || '').split(':')[0].split('@')[0];
+  return num || lid || 'default';
 }
 
 function unwrapAll(raw) {
@@ -24,351 +37,329 @@ function unwrapAll(raw) {
   return msg;
 }
 
-function extractVideoId(input) {
-  const m = String(input || '').match(
-    /(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/
+function getQuotedContext(msg) {
+  const m = unwrapAll(msg?.message);
+  const ctx =
+    m?.extendedTextMessage?.contextInfo ||
+    m?.imageMessage?.contextInfo ||
+    m?.videoMessage?.contextInfo ||
+    m?.documentMessage?.contextInfo ||
+    null;
+  return {
+    stanzaId: ctx?.stanzaId || null,
+    participant: ctx?.participant || null
+  };
+}
+
+function extractUrl(payload) {
+  if (!payload) return null;
+  if (typeof payload === 'string' && /^https?:\/\//i.test(payload)) return payload;
+  const list = [
+    payload?.result?.download_url,
+    payload?.result?.downloadUrl,
+    payload?.result?.url,
+    payload?.result?.dl,
+    payload?.result?.link,
+    payload?.result?.audio,
+    payload?.data?.download_url,
+    payload?.data?.downloadUrl,
+    payload?.data?.url,
+    payload?.data?.dl,
+    payload?.data?.link,
+    payload?.download_url,
+    payload?.downloadUrl,
+    payload?.url,
+    payload?.dl
+  ];
+  return list.find((u) => typeof u === 'string' && /^https?:\/\//i.test(u)) || null;
+}
+
+async function searchSong(query) {
+  const clean = String(query || '').trim();
+  const ytMatch = clean.match(
+    /(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/i
   );
-  return m ? m[1] : null;
-}
 
-function sanitizeFilename(name) {
-  return (
-    String(name || 'audio')
-      .replace(/[\\/:*?"<>|]/g, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 60) || 'audio'
-  );
-}
-
-async function fetchWithTimeout(url, opts = {}, ms = 30000) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), ms);
-  try {
-    return await fetch(url, { ...opts, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-function extractYtInitialData(html) {
-  const idx = html.indexOf('ytInitialData');
-  if (idx === -1) return null;
-  const start = html.indexOf('{', idx);
-  if (start === -1) return null;
-  let depth = 0, inStr = false, esc = false;
-  for (let i = start; i < html.length; i++) {
-    const c = html[i];
-    if (inStr) {
-      if (esc) esc = false;
-      else if (c === '\\') esc = true;
-      else if (c === '"') inStr = false;
-    } else {
-      if (c === '"') inStr = true;
-      else if (c === '{') depth++;
-      else if (c === '}') {
-        depth--;
-        if (depth === 0) {
-          try { return JSON.parse(html.slice(start, i + 1)); } catch { return null; }
-        }
-      }
-    }
-  }
-  return null;
-}
-
-async function searchYouTube(query) {
-  try {
-    const res = await fetchWithTimeout(
-      `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`,
-      {
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-          'Accept-Language': 'en-US,en;q=0.9'
-        }
-      },
-      15000
-    );
-    if (!res.ok) return null;
-    const html = await res.text();
-    const data = extractYtInitialData(html);
-    if (!data) return null;
-
-    const sections =
-      data?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
-    for (const sec of sections) {
-      const items = sec?.itemSectionRenderer?.contents || [];
-      for (const item of items) {
-        const v = item?.videoRenderer;
-        if (!v?.videoId) continue;
+  if (ytMatch) {
+    const vid = ytMatch[1];
+    try {
+      const info = await yts({ videoId: vid });
+      if (info?.title) {
         return {
-          videoId: v.videoId,
-          url: `https://www.youtube.com/watch?v=${v.videoId}`,
-          title: v.title?.runs?.[0]?.text || v.title?.simpleText || 'Unknown Title',
-          author: v.ownerText?.runs?.[0]?.text || 'YouTube',
-          duration: v.lengthText?.simpleText || 'N/A',
-          thumbnail: `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`
+          url: `https://www.youtube.com/watch?v=${vid}`,
+          title: info.title,
+          thumbnail: info.thumbnail || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+          duration: info.timestamp || 'N/A',
+          author: info.author?.name || 'YouTube'
         };
       }
-    }
-  } catch (e) {
-    console.log('[song] search error:', e.message);
+    } catch {}
+    return {
+      url: `https://www.youtube.com/watch?v=${vid}`,
+      title: clean,
+      thumbnail: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+      duration: 'N/A',
+      author: 'YouTube'
+    };
   }
-  return null;
-}
 
-async function fetchOEmbed(ytUrl) {
+  // 1) Primary fast search with yt-search
   try {
-    const res = await fetchWithTimeout(
-      `https://www.youtube.com/oembed?url=${encodeURIComponent(ytUrl)}&format=json`,
-      {},
-      10000
-    );
-    if (!res.ok) return null;
-    return await res.json();
-  } catch {
-    return null;
-  }
-}
+    const res = await yts(clean);
+    const v = res?.videos?.[0];
+    if (v?.url) {
+      return {
+        url: v.url,
+        title: v.title || clean,
+        thumbnail: v.thumbnail || v.image || `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`,
+        duration: v.timestamp || 'N/A',
+        author: v.author?.name || 'YouTube'
+      };
+    }
+  } catch {}
 
-async function fetchMp3Audio(ytUrl) {
-  const encodedUrl = encodeURIComponent(ytUrl);
-  const encodedKey = encodeURIComponent(API_KEY);
-
+  // 2) Fallback search APIs
   const endpoints = [
-    `${API_ORIGIN}/api/v1/youtube/mp3?url=${encodedUrl}&quality=320kbps&api_key=${encodedKey}`,
-    `${API_ORIGIN}/api/v1/youtube/mp3?url=${encodedUrl}&quality=128kbps&api_key=${encodedKey}`,
-    `${API_ORIGIN}/api/v1/youtube/savetube/mp3?url=${encodedUrl}&api_key=${encodedKey}`
+    `https://api.chamindu.site/api/v1/youtube/search?q=${encodeURIComponent(clean)}&api_key=${API_KEY}`,
+    `https://api.siputzx.my.id/api/s/youtube?query=${encodeURIComponent(clean)}`,
+    `https://api.ryzendesu.vip/api/search/yt?query=${encodeURIComponent(clean)}`
   ];
 
-  let lastErr = 'Unable to fetch audio stream';
-
-  for (const endpoint of endpoints) {
+  for (const ep of endpoints) {
     try {
-      const res = await fetchWithTimeout(
-        endpoint,
-        { headers: { Accept: 'application/json' } },
-        30000
-      );
-
-      const rawText = await res.text().catch(() => '');
-      let json = null;
-      try {
-        json = JSON.parse(rawText);
-      } catch {}
-
-      if (!res.ok) {
-        const detail = json?.error || json?.message || json?.msg || rawText.slice(0, 150);
-        lastErr = `API HTTP ${res.status}${detail ? ` — ${detail}` : ''}`;
-        console.log('[song] API error:', lastErr);
-        continue;
+      const { data } = await axios.get(ep, { timeout: 15000 });
+      const arr =
+        data?.result?.videos ||
+        data?.result?.results ||
+        (Array.isArray(data?.result) ? data.result : null) ||
+        data?.videos ||
+        (Array.isArray(data?.data) ? data.data : null) ||
+        [];
+      const first = arr.find((x) => x?.url || x?.videoId || x?.id);
+      if (first) {
+        const url = first.url || `https://www.youtube.com/watch?v=${first.videoId || first.id}`;
+        const vid = url.match(/(?:v=|\/)([A-Za-z0-9_-]{11})/)?.[1] || first.videoId || first.id;
+        return {
+          url,
+          title: first.title || clean,
+          thumbnail:
+            first.thumbnail ||
+            first.image ||
+            (vid ? `https://i.ytimg.com/vi/${vid}/hqdefault.jpg` : null),
+          duration: first.duration || first.timestamp || 'N/A',
+          author: first.author?.name || first.channel?.name || first.channel || 'YouTube'
+        };
       }
+    } catch {}
+  }
 
-      const dlUrl =
-        json?.data?.download_url ||
-        json?.data?.downloadUrl ||
-        json?.data?.download ||
-        json?.download_url ||
-        json?.result?.download_url ||
-        json?.url;
+  throw new Error('No song results found');
+}
 
-      if (!dlUrl) {
-        lastErr = json?.error || json?.message || 'Download link not found';
-        continue;
-      }
+async function fetchMp3Buffer(videoUrl) {
+  const eps = [
+    `https://api.chamindu.site/api/v1/youtube/mp3?url=${encodeURIComponent(videoUrl)}&quality=320kbps&api_key=${API_KEY}`,
+    `https://api.chamindu.site/api/v1/youtube/mp3?url=${encodeURIComponent(videoUrl)}&api_key=${API_KEY}`
+  ];
 
-      const dlRes = await fetchWithTimeout(
-        dlUrl,
-        { headers: { 'User-Agent': 'Mozilla/5.0' } },
-        45000
-      );
+  let dlUrl = null;
+  let lastErr = 'Could not get MP3 download link';
 
-      if (!dlRes.ok) {
-        lastErr = `CDN HTTP ${dlRes.status}`;
-        continue;
-      }
-
-      const ct = (dlRes.headers.get('content-type') || '').toLowerCase();
-      const buf = Buffer.from(await dlRes.arrayBuffer());
-      if (!buf.length) {
-        lastErr = 'Empty audio file';
-        continue;
-      }
-
-      const isM4a =
-        ct.includes('mp4') ||
-        ct.includes('m4a') ||
-        dlUrl.toLowerCase().includes('mime=audio%2fmp4') ||
-        dlUrl.toLowerCase().includes('.m4a');
-
-      return {
-        buffer: buf,
-        mime: isM4a ? 'audio/mp4' : 'audio/mpeg',
-        ext: isM4a ? 'm4a' : 'mp3',
-        title: json?.data?.title || null
-      };
+  for (const ep of eps) {
+    try {
+      const { data } = await axios.get(ep, { timeout: 25000 });
+      dlUrl = extractUrl(data);
+      if (dlUrl) break;
+      if (data?.message || data?.error) lastErr = data.message || data.error;
     } catch (e) {
-      lastErr = e?.name === 'AbortError' ? 'API request timed out' : (e?.message || 'Fetch error');
+      lastErr = e.response?.data?.message || e.response?.data?.error || e.message;
     }
   }
 
-  throw new Error(lastErr);
+  if (!dlUrl) throw new Error(lastErr);
+
+  const res = await axios.get(dlUrl, {
+    responseType: 'arraybuffer',
+    timeout: 45000,
+    headers: { 'User-Agent': 'Mozilla/5.0' }
+  });
+
+  const buf = Buffer.from(res.data);
+  if (!buf || buf.length < 1024) {
+    throw new Error('Downloaded audio file is empty or invalid');
+  }
+  return buf;
+}
+
+async function toPtt(mp3Buf) {
+  const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const inF = path.join(os.tmpdir(), `s_in_${id}.mp3`);
+  const outF = path.join(os.tmpdir(), `s_out_${id}.ogg`);
+
+  await fs.writeFile(inF, mp3Buf);
+  try {
+    await new Promise((resolve, reject) => {
+      ffmpeg(inF)
+        .audioCodec('libopus')
+        .audioChannels(1)
+        .audioFrequency(48000)
+        .format('ogg')
+        .on('end', resolve)
+        .on('error', reject)
+        .save(outF);
+    });
+    return await fs.readFile(outF);
+  } finally {
+    await fs.unlink(inF).catch(() => {});
+    await fs.unlink(outF).catch(() => {});
+  }
 }
 
 export default {
   name: 'song',
-  alias: ['play', 'music', 'mp3', 'ytmp3'],
-  desc: 'Search and download YouTube songs as Audio, Document, or Voice Note',
+  alias: ['play', 'mp3', 'ytmp3', 'music'],
+  desc: 'Search and download YouTube songs (1: MP3, 2: Document, 3: Voice Note)',
 
-  onRawMessage: async (sock, m, inst) => {
+  // Strictly listens for 1 / 2 / 3 replies ONLY to this bot's song card
+  onRawMessage: async (sock, msg, inst) => {
     try {
-      if (!m?.message || m.key?.remoteJid === 'status@broadcast') return;
-      const inner = unwrapAll(m.message);
-      const txt = (inner?.conversation || inner?.extendedTextMessage?.text || '').trim();
-      if (txt !== '1' && txt !== '2' && txt !== '3') return;
+      if (!msg?.message || !msg?.key?.remoteJid || msg.key.remoteJid === 'status@broadcast') return;
 
-      const stanzaId = inner?.extendedTextMessage?.contextInfo?.stanzaId;
+      const m = unwrapAll(msg.message);
+      const choice = (m?.conversation || m?.extendedTextMessage?.text || '').trim();
+      if (choice !== '1' && choice !== '2' && choice !== '3') return;
+
+      const { stanzaId } = getQuotedContext(msg);
       if (!stanzaId) return;
 
-      const sessions = getSongSessions(inst);
-      const session = sessions.get(stanzaId) || GLOBAL_SESSIONS.get(stanzaId);
-      if (!session) return;
+      const chatId = msg.key.remoteJid;
+      const botKey = getBotKey(sock, inst);
+      const cardKey = `${botKey}:${chatId}:${stanzaId}`;
+      const item = pendingByCard.get(cardKey);
 
-      if (Date.now() - session.createdAt > SESSION_TTL_MS) {
-        sessions.delete(stanzaId);
-        GLOBAL_SESSIONS.delete(stanzaId);
+      if (!item) return;
+
+      if (Date.now() - item.at > SESSION_TTL_MS) {
+        pendingByCard.delete(cardKey);
         return;
       }
 
-      const from = m.key.remoteJid;
-      await sock.sendMessage(from, { react: { text: '⬇️', key: m.key } }).catch(() => {});
+      await sock.sendMessage(chatId, { react: { text: '⬇️', key: msg.key } }).catch(() => {});
 
-      const { buffer, mime, ext, title } = await fetchMp3Audio(session.url);
-      const finalTitle = title || session.title;
-      const safeName = sanitizeFilename(finalTitle);
+      const mp3 = await fetchMp3Buffer(item.url);
+      const safeTitle =
+        (item.title || 'HESHAN_OFC_SONG').replace(/[\\/:*?"<>|]/g, '').trim().slice(0, 75) ||
+        'HESHAN_OFC_SONG';
 
-      if (txt === '1') {
+      if (choice === '1') {
         await sock.sendMessage(
-          from,
-          { audio: buffer, mimetype: mime, ptt: false },
-          { quoted: m }
-        );
-      } else if (txt === '2') {
-        await sock.sendMessage(
-          from,
+          chatId,
           {
-            document: buffer,
-            mimetype: mime,
-            fileName: `${safeName}.${ext}`,
-            caption: `🎵 *${finalTitle}*\n👤 ${session.author}`
+            audio: mp3,
+            mimetype: 'audio/mpeg',
+            fileName: `${safeTitle}.mp3`
           },
-          { quoted: m }
+          { quoted: msg }
         );
-      } else if (txt === '3') {
+      } else if (choice === '2') {
         await sock.sendMessage(
-          from,
-          { audio: buffer, mimetype: mime, ptt: true },
-          { quoted: m }
+          chatId,
+          {
+            document: mp3,
+            mimetype: 'audio/mpeg',
+            fileName: `${safeTitle}.mp3`,
+            caption: `🎵 *${item.title}*\n🎧 _320kbps HQ • ${item.botName}_\n\n${FOOTER}`
+          },
+          { quoted: msg }
+        );
+      } else if (choice === '3') {
+        const ptt = await toPtt(mp3);
+        await sock.sendMessage(
+          chatId,
+          {
+            audio: ptt,
+            mimetype: 'audio/ogg; codecs=opus',
+            ptt: true
+          },
+          { quoted: msg }
         );
       }
 
-      await sock.sendMessage(from, { react: { text: '✅', key: m.key } }).catch(() => {});
-    } catch (e) {
-      console.error(`[${inst?.sessionId}] song reply error:`, e?.message || e);
-      await sock.sendMessage(m.key.remoteJid, { react: { text: '❌', key: m.key } }).catch(() => {});
+      await sock.sendMessage(chatId, { react: { text: '✅', key: msg.key } }).catch(() => {});
+    } catch (err) {
+      console.error('[song-reply]', err?.message || err);
+      await sock.sendMessage(msg.key.remoteJid, { react: { text: '❌', key: msg.key } }).catch(() => {});
       await sock
         .sendMessage(
-          m.key.remoteJid,
-          { text: `❌ *Download Failed*\n${e?.message || 'Unable to fetch the audio stream.'}` },
-          { quoted: m }
+          msg.key.remoteJid,
+          { text: `❌ *Song Download Failed:* ${err?.message || 'Error'}\n\n${FOOTER}` },
+          { quoted: msg }
         )
         .catch(() => {});
     }
   },
 
-  run: async (sock, m, ctx) => {
+  run: async (sock, msg, ctx) => {
     const query = ctx.text.trim();
     if (!query) {
       return ctx.reply(
-        `🎵 *SONG DOWNLOADER*\n` +
-        `──────────────────\n` +
-        `Please provide a song name or YouTube link.\n\n` +
-        `*Example:*\n` +
-        `• ${ctx.prefix}song Faded Alan Walker\n` +
-        `• ${ctx.prefix}song https://youtu.be/dQw4w9WgXcQ`
+        `🎵 *${ctx.settings.botName} MUSIC DOWNLOADER*\n\n` +
+        `Usage: *${ctx.prefix}song <song name or YouTube link>*\n\n` +
+        `${FOOTER}`
       );
     }
 
-    await sock.sendMessage(ctx.from, { react: { text: '🔍', key: m.key } }).catch(() => {});
+    await sock.sendMessage(ctx.from, { react: { text: '🎶', key: msg.key } }).catch(() => {});
 
     try {
-      const videoId = extractVideoId(query);
-      let ytData = null;
+      const info = await searchSong(query);
+      const cardText =
+        `╭━━━〔 🎧 *${ctx.settings.botName} MUSIC* 〕━━━╮\n` +
+        `┃\n` +
+        `┃ 🎼 *Title:* ${info.title}\n` +
+        `┃ 👤 *Channel:* ${info.author}\n` +
+        `┃ ⏱️ *Duration:* ${info.duration}\n` +
+        `┃ 🎚️ *Quality:* 320kbps HQ\n` +
+        `┃\n` +
+        `╰━━━━━━━━━━━━━━━━━━━━━━╯\n\n` +
+        `🔢 *Reply with a number to download:*\n\n` +
+        `1️⃣  *Audio File* 🎵 _(MP3)_\n` +
+        `2️⃣  *Document File* 📄 _(HQ File)_\n` +
+        `3️⃣  *Voice Note* 🎙️ _(PTT)_\n\n` +
+        `${FOOTER}`;
 
-      if (videoId) {
-        const ytUrl = `https://www.youtube.com/watch?v=${videoId}`;
-        const meta = await fetchOEmbed(ytUrl);
-        ytData = {
-          videoId,
-          url: ytUrl,
-          title: meta?.title || 'YouTube Audio',
-          author: meta?.author_name || 'YouTube',
-          duration: 'N/A',
-          thumbnail: meta?.thumbnail_url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`
-        };
-      } else {
-        ytData = await searchYouTube(query);
-        if (!ytData) {
-          await sock.sendMessage(ctx.from, { react: { text: '❌', key: m.key } }).catch(() => {});
-          return ctx.reply('❌ *No Results Found*\nTry searching with a different song name.');
+      let sentCard = null;
+      if (info.thumbnail) {
+        try {
+          sentCard = await sock.sendMessage(
+            ctx.from,
+            { image: { url: info.thumbnail }, caption: cardText },
+            { quoted: msg }
+          );
+        } catch {}
+      }
+
+      if (!sentCard) {
+        sentCard = await sock.sendMessage(ctx.from, { text: cardText }, { quoted: msg });
+      }
+
+      const cardId = sentCard?.key?.id;
+      if (cardId) {
+        const botKey = getBotKey(sock, ctx.inst);
+        pendingByCard.set(`${botKey}:${ctx.from}:${cardId}`, {
+          url: info.url,
+          title: info.title,
+          botName: ctx.settings.botName,
+          at: Date.now()
+        });
+        if (pendingByCard.size > MAX_SESSIONS) {
+          pendingByCard.delete(pendingByCard.keys().next().value);
         }
       }
-
-      const caption =
-        `🎵 *SONG DOWNLOADER*\n` +
-        `──────────────────\n` +
-        `📌 *Title:* ${ytData.title}\n` +
-        `👤 *Artist:* ${ytData.author}\n` +
-        `⏱️ *Duration:* ${ytData.duration}\n` +
-        `──────────────────\n` +
-        `*Reply with a number:*\n\n` +
-        `1️⃣ ➥ Audio\n` +
-        `2️⃣ ➥ Document\n` +
-        `3️⃣ ➥ Voice Note\n` +
-        `──────────────────\n` +
-        `_Reply directly to this message_`;
-
-      let sent = null;
-      if (ytData.thumbnail) {
-        sent = await sock
-          .sendMessage(ctx.from, { image: { url: ytData.thumbnail }, caption }, { quoted: m })
-          .catch(() => null);
-      }
-      if (!sent) {
-        sent = await sock.sendMessage(ctx.from, { text: caption }, { quoted: m });
-      }
-
-      if (sent?.key?.id) {
-        const sessions = getSongSessions(ctx.inst);
-        const data = {
-          url: ytData.url,
-          title: ytData.title,
-          author: ytData.author,
-          duration: ytData.duration,
-          thumbnail: ytData.thumbnail,
-          createdAt: Date.now()
-        };
-        sessions.set(sent.key.id, data);
-        GLOBAL_SESSIONS.set(sent.key.id, data);
-        if (sessions.size > MAX_SESSIONS) sessions.delete(sessions.keys().next().value);
-      }
-
-      await sock.sendMessage(ctx.from, { react: { text: '🎵', key: m.key } }).catch(() => {});
-    } catch (e) {
-      console.log('[song] run error:', e);
-      await sock.sendMessage(ctx.from, { react: { text: '❌', key: m.key } }).catch(() => {});
-      await ctx.reply(`❌ *Search Error*\n${e?.message || 'Unable to process your request.'}`);
+    } catch (err) {
+      console.error('[song]', err?.message || err);
+      await sock.sendMessage(ctx.from, { react: { text: '❌', key: msg.key } }).catch(() => {});
+      await ctx.reply(`❌ *Song Error:* ${err?.message || 'Error'}\n\n${FOOTER}`);
     }
   }
 };
