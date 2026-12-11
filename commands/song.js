@@ -1,6 +1,7 @@
 const API_KEY = 'chama_api_9c55e3c6d014abbdf65054f9046a920b';
-const API_BASE = 'https://api.chamindu.site/api/v1/media';
-const SESSION_TTL_MS = 15 * 60 * 1000; // 15 minutes
+const API_ORIGIN = 'https://api.chamindu.site';
+const API_BASE = `${API_ORIGIN}/api/v1/media`;
+const SESSION_TTL_MS = 15 * 60 * 1000;
 const MAX_SESSIONS = 100;
 
 function getSongSessions(inst) {
@@ -36,7 +37,6 @@ function sanitizeFilename(name) {
   );
 }
 
-// Zero-dependency YouTube search (works with song names)
 async function searchYouTube(query) {
   const res = await fetch(
     `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`,
@@ -72,7 +72,6 @@ async function searchYouTube(query) {
         title: v.title?.runs?.[0]?.text || v.title?.simpleText || 'Unknown Title',
         author: v.ownerText?.runs?.[0]?.text || 'YouTube',
         duration: v.lengthText?.simpleText || 'N/A',
-        views: v.viewCountText?.simpleText || '',
         thumbnail: `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`
       };
     }
@@ -81,14 +80,31 @@ async function searchYouTube(query) {
 }
 
 async function fetchJson(url) {
-  const res = await fetch(url, { headers: { Accept: 'application/json' } });
-  if (!res.ok) return null;
-  return await res.json().catch(() => null);
+  try {
+    const res = await fetch(url, {
+      headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0' }
+    });
+    const text = await res.text();
+    try {
+      return JSON.parse(text);
+    } catch {
+      return null;
+    }
+  } catch {
+    return null;
+  }
 }
 
-// Recursively find best downloadable audio/media URL from API response
+function normalizeUrl(val) {
+  const s = String(val || '').trim();
+  if (/^https?:\/\//i.test(s)) return s;
+  if (s.startsWith('/')) return `${API_ORIGIN}${s}`;
+  return null;
+}
+
 function findMediaUrl(obj) {
   const audioHits = [];
+  const videoHits = [];
   const otherHits = [];
   const seen = new Set();
 
@@ -105,31 +121,55 @@ function findMediaUrl(obj) {
 
     for (const [k, v] of Object.entries(node)) {
       const kl = k.toLowerCase();
-      if (typeof v === 'string' && /^https?:\/\//i.test(v)) {
-        const vl = v.toLowerCase();
-        // Skip thumbnails and YouTube watch pages
+      if (typeof v === 'string') {
+        const fullUrl = normalizeUrl(v);
+        if (!fullUrl) continue;
+        const vl = fullUrl.toLowerCase();
+
+        // Skip images, thumbnails, and raw YouTube watch/channel URLs
         if (
           vl.includes('ytimg.com') ||
           vl.includes('youtube.com/watch') ||
+          vl.includes('youtube.com/@') ||
+          vl.includes('youtube.com/channel') ||
           vl.includes('youtu.be/') ||
-          /\.(jpg|jpeg|png|webp)(\?|$)/i.test(vl) ||
+          /\.(jpg|jpeg|png|webp|gif|svg)(\?|$)/i.test(vl) ||
           kl.includes('thumb') ||
           kl.includes('image') ||
-          kl.includes('avatar')
+          kl.includes('avatar') ||
+          kl.includes('channel')
         ) {
           continue;
         }
+
         if (
           kl.includes('mp3') ||
           kl.includes('audio') ||
           typeHint.includes('audio') ||
           typeHint.includes('mp3') ||
+          typeHint.includes('m4a') ||
           vl.includes('.mp3') ||
-          vl.includes('audio')
+          vl.includes('.m4a') ||
+          vl.includes('mime=audio')
         ) {
-          audioHits.push(v);
-        } else if (kl.includes('download') || kl.includes('url') || kl.includes('link') || kl.includes('dl')) {
-          otherHits.push(v);
+          audioHits.push(fullUrl);
+        } else if (
+          kl.includes('mp4') ||
+          kl.includes('video') ||
+          vl.includes('.mp4') ||
+          vl.includes('googlevideo.com')
+        ) {
+          videoHits.push(fullUrl);
+        } else if (
+          kl.includes('download') ||
+          kl.includes('url') ||
+          kl.includes('link') ||
+          kl.includes('dl') ||
+          kl.includes('stream') ||
+          kl.includes('file') ||
+          kl.includes('src')
+        ) {
+          otherHits.push(fullUrl);
         }
       } else if (v && typeof v === 'object') {
         walk(v, `${keyHint} ${kl}`);
@@ -138,7 +178,7 @@ function findMediaUrl(obj) {
   }
 
   walk(obj);
-  return audioHits[0] || otherHits[0] || null;
+  return audioHits[0] || otherHits[0] || videoHits[0] || null;
 }
 
 async function fetchApiInfo(ytUrl) {
@@ -159,13 +199,16 @@ async function resolveAudioDownloadUrl(ytUrl, cachedDirectUrl) {
   const qs = `url=${encodeURIComponent(ytUrl)}&api_key=${encodeURIComponent(API_KEY)}`;
   const endpoints = [
     `${API_BASE}/ytmp3/download?${qs}`,
-    `${API_BASE}/ytmp3?${qs}`,
     `${API_BASE}/ytmp3/info?${qs}`,
+    `${API_BASE}/ytmp3?${qs}`,
+    `${API_BASE}/ytmp4/download?${qs}&quality=mp3`,
     `${API_BASE}/ytmp4/download?${qs}`
   ];
 
+  let lastJson = null;
   for (const ep of endpoints) {
     const json = await fetchJson(ep);
+    if (json) lastJson = json;
     const hit = findMediaUrl(json);
     if (hit) return hit;
   }
@@ -173,7 +216,11 @@ async function resolveAudioDownloadUrl(ytUrl, cachedDirectUrl) {
   if (cachedDirectUrl) return cachedDirectUrl;
 
   const fallback = await fetchJson(`${API_BASE}/ytmp4/info?${qs}`);
-  return findMediaUrl(fallback);
+  const hit = findMediaUrl(fallback);
+  if (!hit) {
+    console.log('[song] API debug (ytmp4/info):', JSON.stringify(fallback || lastJson).slice(0, 500));
+  }
+  return hit;
 }
 
 async function downloadBuffer(url) {
@@ -193,7 +240,6 @@ export default {
   alias: ['play', 'music', 'mp3', 'ytmp3'],
   desc: 'Search and download YouTube songs as Audio, Document, or Voice Note',
 
-  // Strictly handles 1 / 2 / 3 ONLY when replying to an active .song menu message
   onRawMessage: async (sock, m, inst) => {
     try {
       if (!m?.message || m.key?.remoteJid === 'status@broadcast') return;
@@ -229,20 +275,13 @@ export default {
 
       const { buf, contentType } = await downloadBuffer(dlUrl);
       const safeName = sanitizeFilename(session.title);
-      const mime = contentType.includes('mp4') || contentType.includes('m4a')
-        ? 'audio/mp4'
-        : 'audio/mpeg';
+      const mime =
+        contentType.includes('mp4') || contentType.includes('m4a')
+          ? 'audio/mp4'
+          : 'audio/mpeg';
 
       if (txt === '1') {
-        await sock.sendMessage(
-          from,
-          {
-            audio: buf,
-            mimetype: mime,
-            ptt: false
-          },
-          { quoted: m }
-        );
+        await sock.sendMessage(from, { audio: buf, mimetype: mime, ptt: false }, { quoted: m });
       } else if (txt === '2') {
         await sock.sendMessage(
           from,
@@ -255,15 +294,7 @@ export default {
           { quoted: m }
         );
       } else if (txt === '3') {
-        await sock.sendMessage(
-          from,
-          {
-            audio: buf,
-            mimetype: mime,
-            ptt: true
-          },
-          { quoted: m }
-        );
+        await sock.sendMessage(from, { audio: buf, mimetype: mime, ptt: true }, { quoted: m });
       }
 
       await sock.sendMessage(from, { react: { text: '✅', key: m.key } }).catch(() => {});
@@ -296,7 +327,7 @@ export default {
     await sock.sendMessage(ctx.from, { react: { text: '🔍', key: m.key } }).catch(() => {});
 
     try {
-      let videoId = extractVideoId(query);
+      const videoId = extractVideoId(query);
       let ytData = null;
 
       if (videoId) {
@@ -316,7 +347,6 @@ export default {
         }
       }
 
-      // Fetch metadata & direct link from Chamindu API
       const apiInfo = await fetchApiInfo(ytData.url).catch(() => null);
       const title = apiInfo?.title || ytData.title;
       const author = apiInfo?.author || ytData.author;
