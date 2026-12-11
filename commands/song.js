@@ -1,6 +1,6 @@
 const API_KEY = 'chama_api_9c55e3c6d014abbdf65054f9046a920b';
 const API_ORIGIN = 'https://api.chamindu.site';
-const SAVETUBE_MP3 = `${API_ORIGIN}/api/v1/youtube/savetube/mp3`;
+const YT_MP3_API = `${API_ORIGIN}/api/v1/youtube/mp3`;
 const SESSION_TTL_MS = 15 * 60 * 1000;
 const MAX_SESSIONS = 100;
 
@@ -173,17 +173,12 @@ function findDownloadUrl(obj) {
   return found;
 }
 
-async function fetchSaveTubeAudio(ytUrl) {
-  const baseQs = `url=${encodeURIComponent(ytUrl)}&api_key=${encodeURIComponent(API_KEY)}`;
-  const attempts = [
-    `${SAVETUBE_MP3}?${baseQs}`,
-    `${SAVETUBE_MP3}?${baseQs}&quality=128`,
-    `${SAVETUBE_MP3}?${baseQs}&quality=320`
-  ];
+async function fetchMp3Audio(ytUrl) {
+  const qualities = ['320kbps', '128kbps'];
+  let lastErr = 'Unable to fetch audio stream';
 
-  let lastErr = 'API HTTP 400';
-
-  for (const endpoint of attempts) {
+  for (const q of qualities) {
+    const endpoint = `${YT_MP3_API}?url=${encodeURIComponent(ytUrl)}&quality=${encodeURIComponent(q)}&api_key=${encodeURIComponent(API_KEY)}`;
     const res = await fetch(endpoint, {
       headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json, audio/*, */*' }
     });
@@ -202,7 +197,7 @@ async function fetchSaveTubeAudio(ytUrl) {
       continue;
     }
 
-    // Case 1: Raw audio stream
+    // Case 1: API returns raw audio stream directly
     if (ct.includes('audio/') || ct.includes('application/octet-stream')) {
       const buf = Buffer.from(await res.arrayBuffer());
       if (buf.length) return { buf, contentType: ct };
@@ -210,12 +205,12 @@ async function fetchSaveTubeAudio(ytUrl) {
       continue;
     }
 
-    // Case 2: JSON with download URL
+    // Case 2: API returns JSON containing the download URL
     const json = await res.json().catch(() => null);
     const dlUrl = findDownloadUrl(json);
     if (!dlUrl) {
       lastErr = json?.error || json?.message || 'Download link not found in API response';
-      console.log('[song] savetube response:', JSON.stringify(json).slice(0, 400));
+      console.log('[song] API response:', JSON.stringify(json).slice(0, 400));
       continue;
     }
 
@@ -242,6 +237,7 @@ export default {
   alias: ['play', 'music', 'mp3', 'ytmp3'],
   desc: 'Search and download YouTube songs as Audio, Document, or Voice Note',
 
+  // Strictly handles 1 / 2 / 3 ONLY when replying directly to an active .song card
   onRawMessage: async (sock, m, inst) => {
     try {
       if (!m?.message || m.key?.remoteJid === 'status@broadcast') return;
@@ -265,7 +261,7 @@ export default {
       const from = m.key.remoteJid;
       await sock.sendMessage(from, { react: { text: '⬇️', key: m.key } }).catch(() => {});
 
-      const { buf, contentType } = await fetchSaveTubeAudio(session.url);
+      const { buf, contentType } = await fetchMp3Audio(session.url);
       const safeName = sanitizeFilename(session.title);
       const mime =
         contentType.includes('mp4') || contentType.includes('m4a')
