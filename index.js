@@ -142,6 +142,11 @@ async function initInstance(sid) {
   if (!inst.sock && !inst.restarting) {
     await startBotFor(inst, 0);
   }
+  for (const cmd of new Set(commands.values())) {
+    if (typeof cmd.onBoot === 'function') {
+      cmd.onBoot(inst.sock, inst).catch(() => {});
+    }
+  }
   return inst;
 }
 
@@ -399,6 +404,13 @@ async function startBotFor(inst, delayMs = 0) {
         handleForInst(inst, m).catch((e) => console.error('cmd error:', e?.message || e));
       }
     });
+
+    nextSock.ev.on('call', (calls) => {
+      const ac = commands.get('anticall');
+      if (typeof ac?.onCall === 'function') {
+        ac.onCall(nextSock, calls, inst).catch(() => {});
+      }
+    });
   } catch (err) {
     inst.restarting = false;
     inst.connState = 'connecting';
@@ -455,7 +467,7 @@ async function resetSessionForInst(inst) {
 // ---------- Web panel (Privacy-Hardened + Dynamic Plugin Settings) ----------
 function startWeb() {
   const app = express();
-  app.use(express.json({ limit: '16kb' }));
+  app.use(express.json({ limit: '64kb' }));
   app.use(express.static(path.join(__dirname, 'public')));
 
   const tokens = new Map();
@@ -631,6 +643,21 @@ function startWeb() {
     if (typeof b.prefix === 'string' && b.prefix.trim()) next.prefix = b.prefix.trim().slice(0, 3);
     if (['public', 'private'].includes(b.mode)) next.mode = b.mode;
     if (typeof b.autoRead === 'boolean') next.autoRead = b.autoRead;
+    if (typeof b.antiCall === 'boolean') next.antiCall = b.antiCall;
+    if (typeof b.timeMsgEnabled === 'boolean') next.timeMsgEnabled = b.timeMsgEnabled;
+
+    if (Array.isArray(b.timeMessages)) {
+      next.timeMessages = b.timeMessages
+        .slice(0, 50)
+        .map((item) => ({
+          id: String(item?.id || `tm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
+          number: String(item?.number || '').replace(/\D/g, '').slice(0, 15),
+          time: String(item?.time || '').trim().slice(0, 5),
+          message: String(item?.message || '').trim().slice(0, 1000),
+          enabled: item?.enabled !== false
+        }))
+        .filter((x) => x.number && /^\d{2}:\d{2}$/.test(x.time) && x.message);
+    }
 
     for (const s of getPluginSchemas()) {
       for (const f of s.fields) {
