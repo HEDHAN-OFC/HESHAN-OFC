@@ -1,12 +1,31 @@
-import moment from 'moment-timezone';
 import { saveSettings } from '../auth.js';
 
-const TZ = 'Asia/Colombo';
 const FOOTER = '> *ᴩᴏᴡᴇᴇʀᴇᴅ ʙʏ ʜᴇꜱʜᴀɴ ᴏꜰᴄ*';
 
 let schedulerStarted = false;
 const activeInstances = new Map(); // sessionId -> inst
 const sentTracker = new Map(); // `${sessionId}:${itemId}:${YYYY-MM-DD}` -> timestamp
+
+function getSLTimeParts() {
+  const now = new Date();
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Colombo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  }).formatToParts(now);
+
+  const map = {};
+  for (const p of parts) map[p.type] = p.value;
+  const hh = map.hour === '24' ? '00' : map.hour;
+  return {
+    hhmm: `${hh}:${map.minute}`,
+    dateStr: `${map.year}-${map.month}-${map.day}`
+  };
+}
 
 function getLiveSock(inst, fallbackSock) {
   return inst?.sock || fallbackSock;
@@ -38,11 +57,8 @@ function ensureList(settings) {
 }
 
 async function runSchedulerTick() {
-  const now = moment().tz(TZ);
-  const currentHHMM = now.format('HH:mm');
-  const todayStr = now.format('YYYY-MM-DD');
+  const { hhmm, dateStr } = getSLTimeParts();
 
-  // Cleanup old sent keys older than 2 days
   if (sentTracker.size > 500) {
     for (const [k, ts] of sentTracker.entries()) {
       if (Date.now() - ts > 48 * 3600 * 1000) sentTracker.delete(k);
@@ -60,18 +76,19 @@ async function runSchedulerTick() {
       const list = Array.isArray(s.timeMessages) ? s.timeMessages : [];
       for (const item of list) {
         if (!item || item.enabled === false) continue;
-        if (item.time !== currentHHMM) continue;
+        if (String(item.time || '').trim() !== hhmm) continue;
 
         const num = normalizePhone(item.number);
         const text = String(item.message || '').trim();
         if (!num || !text) continue;
 
-        const key = `${sid}:${item.id || `${num}_${item.time}`}:${todayStr}`;
+        const key = `${sid}:${item.id || `${num}_${item.time}`}:${dateStr}`;
         if (sentTracker.has(key)) continue;
         sentTracker.set(key, Date.now());
 
         const jid = `${num}@s.whatsapp.net`;
         await sock.sendMessage(jid, { text }).catch((err) => {
+          sentTracker.delete(key); // retry on next tick if failed
           console.error(`[${sid}] timemsg send error (${num}):`, err?.message || err);
         });
       }
@@ -81,24 +98,28 @@ async function runSchedulerTick() {
   }
 }
 
+function startSchedulerLoop() {
+  if (schedulerStarted) return;
+  schedulerStarted = true;
+  setInterval(() => {
+    runSchedulerTick().catch(() => {});
+  }, 15000);
+}
+
 function registerInstance(inst) {
   if (!inst?.sessionId) return;
   activeInstances.set(inst.sessionId, inst);
-
-  if (!schedulerStarted) {
-    schedulerStarted = true;
-    setInterval(() => {
-      runSchedulerTick().catch(() => {});
-    }, 20000); // Check every 20 seconds
-  }
+  startSchedulerLoop();
 }
+
+// Start background loop immediately on module load
+startSchedulerLoop();
 
 export default {
   name: 'timemsg',
   alias: ['automsg', 'schedule', 'dailymsg'],
   desc: 'Schedule daily automatic messages to specific numbers',
 
-  // Registered when bot boots or receives any event
   onBoot: async (_sock, inst) => {
     registerInstance(inst);
   },
@@ -137,8 +158,9 @@ export default {
 
     // 2) List all scheduled messages
     if (sub === 'list') {
+      const { hhmm } = getSLTimeParts();
       if (!list.length) {
-        return ctx.reply(`📭 No daily scheduled messages yet.\n\n${FOOTER}`);
+        return ctx.reply(`📭 No daily scheduled messages yet.\n🕒 Current SL Time: *${hhmm}*\n\n${FOOTER}`);
       }
       const rows = list
         .map(
@@ -150,7 +172,7 @@ export default {
 
       return ctx.reply(
         `⏰ *SCHEDULED DAILY MESSAGES (${list.length})*\n` +
-        `Status: ${s.timeMsgEnabled !== false ? 'ON ✅' : 'OFF ❌'} (SL Time)\n` +
+        `Status: ${s.timeMsgEnabled !== false ? 'ON ✅' : 'OFF ❌'} | SL Time: *${hhmm}*\n` +
         `──────────────────\n` +
         `${rows}\n\n` +
         `_Delete: ${ctx.prefix}timemsg del <number>_\n\n` +
@@ -211,11 +233,12 @@ export default {
       );
     }
 
-    // Help / Usage
+    const { hhmm } = getSLTimeParts();
     return ctx.reply(
       `⏰ *DAILY TIME MESSAGE SCHEDULER*\n` +
       `──────────────────\n` +
       `• *Status:* ${s.timeMsgEnabled !== false ? 'ON ✅' : 'OFF ❌'}\n` +
+      `• *Current SL Time:* ${hhmm}\n` +
       `• *Active Schedules:* ${list.length}\n\n` +
       `*Add New Schedule:*\n` +
       `${ctx.prefix}timemsg 94701234567 | 08:30 | Good Morning!\n\n` +
