@@ -4,11 +4,10 @@ const YT_MP3_API = `${API_ORIGIN}/api/v1/youtube/mp3`;
 const SESSION_TTL_MS = 15 * 60 * 1000;
 const MAX_SESSIONS = 100;
 
-// FIX 1: Global session store - inst wenas unath session නැති වෙන්නේ නෑ
 const GLOBAL_SESSIONS = new Map();
+
 function getSongSessions(inst) {
   if (inst && inst._songSessions) return inst._songSessions;
-  // fallback to global
   if (!inst._songSessions) inst._songSessions = GLOBAL_SESSIONS;
   return inst._songSessions;
 }
@@ -53,7 +52,6 @@ async function fetchWithTimeout(url, opts = {}, ms = 25000) {
   }
 }
 
-// FIX 2: Balanced brace parser - JSON adai kapenne na
 function extractYtInitialData(html) {
   const idx = html.indexOf('ytInitialData');
   if (idx === -1) return null;
@@ -81,7 +79,6 @@ function extractYtInitialData(html) {
 }
 
 async function searchYouTube(query) {
-  // Try 1: API eke search endpoint ekak thiyanawanam eka use karanna (fastest)
   try {
     const apiRes = await fetchWithTimeout(
       `${API_ORIGIN}/api/v1/youtube/search?query=${encodeURIComponent(query)}&api_key=${encodeURIComponent(API_KEY)}`,
@@ -104,7 +101,6 @@ async function searchYouTube(query) {
     }
   } catch {}
 
-  // Try 2: YouTube scrape
   try {
     const res = await fetchWithTimeout(
       `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`,
@@ -119,7 +115,7 @@ async function searchYouTube(query) {
     if (!res.ok) return null;
     const html = await res.text();
     const data = extractYtInitialData(html);
-    if (!data) { console.log('[song] ytInitialData not found'); return null; }
+    if (!data) return null;
 
     const sections = data?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
     for (const sec of sections) {
@@ -164,14 +160,12 @@ function findDownloadUrl(obj) {
     obj.download, obj.downloadUrl, obj.download_url, obj.dl_url, obj.url, obj.link,
     obj.data?.download, obj.data?.downloadUrl, obj.data?.download_url, obj.data?.dl_url, obj.data?.url, obj.data?.link,
     obj.result?.download, obj.result?.downloadUrl, obj.result?.download_url, obj.result?.dl_url, obj.result?.url, obj.result?.link,
-    // FIX 3: api eka samahara wita me field walin denawa
     obj.data?.audio, obj.result?.audio, obj.audio, obj.mp3, obj.data?.mp3
   ];
   for (const c of directCandidates) {
     const u = normalizeUrl(c);
     if (u && !/youtube\.com\/watch|youtu\.be\/|ytimg\.com|\.(jpg|jpeg|png|webp)(\?|$)/i.test(u)) return u;
   }
-  // recursive walk (oya thibba eka)
   const seen = new Set(); let found = null;
   function walk(node) {
     if (!node || typeof node !== 'object' || seen.has(node) || found) return;
@@ -191,45 +185,30 @@ function findDownloadUrl(obj) {
   return found;
 }
 
+// HANG WENA EKA FIX KARAPU THANAMA MEKA
+// File eka server ekata download karanne na, URL eka kelinma WhatsApp ekata yawanawa
 async function fetchMp3Audio(ytUrl) {
-  const qualities = ['128kbps', '320kbps'];
-  let lastErr = 'API timed out or failed';
-  for (const q of qualities) {
-    const endpoint = `${YT_MP3_API}?url=${encodeURIComponent(ytUrl)}&quality=${encodeURIComponent(q)}&api_key=${encodeURIComponent(API_KEY)}`;
-    try {
-      // FIX 4: timeout 25s -> 90s (convert wenna time yanawa)
-      const res = await fetchWithTimeout(endpoint, { headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json, audio/*, */*' } }, 90000);
-      const ct = (res.headers.get('content-type') || '').toLowerCase();
-      if (!res.ok) {
-        const errText = await res.text().catch(() => '');
-        let errMsg = `API HTTP ${res.status}`;
-        try { const j = JSON.parse(errText); errMsg = j?.error || j?.message || j?.msg || errMsg; } catch {}
-        lastErr = errMsg;
-        console.log(`[song] API ${q} failed:`, errMsg);
-        continue;
-      }
-      if (ct.includes('audio/') || ct.includes('application/octet-stream')) {
-        const buf = Buffer.from(await res.arrayBuffer());
-        if (buf.length) return { media: buf, mime: ct.includes('mp4') ? 'audio/mp4' : 'audio/mpeg' };
-        lastErr = 'Empty audio stream'; continue;
-      }
-      const json = await res.json().catch(() => null);
-      console.log('[song] API JSON:', JSON.stringify(json).slice(0, 500));
-      const dlUrl = findDownloadUrl(json);
-      if (!dlUrl) { lastErr = json?.error || json?.message || 'Download link not found'; continue; }
+  const endpoint = `${YT_MP3_API}?url=${encodeURIComponent(ytUrl)}&quality=128kbps&api_key=${encodeURIComponent(API_KEY)}`;
 
-      const dlRes = await fetchWithTimeout(dlUrl, { headers: { 'User-Agent': 'Mozilla/5.0' } }, 60000);
-      if (!dlRes.ok) { lastErr = `Download HTTP ${dlRes.status}`; continue; }
-      const dlCt = (dlRes.headers.get('content-type') || '').toLowerCase();
-      const buf = Buffer.from(await dlRes.arrayBuffer());
-      if (!buf.length) { lastErr = 'Empty audio file'; continue; }
-      return { media: buf, mime: dlCt.includes('mp4') || dlCt.includes('m4a') ? 'audio/mp4' : 'audio/mpeg' };
-    } catch (err) {
-      lastErr = err?.name === 'AbortError' ? 'API request timed out (server slow)' : (err?.message || 'Fetch error');
-      console.log(`[song] fetch ${q} error:`, lastErr);
-    }
+  const res = await fetchWithTimeout(endpoint, {
+    headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json, audio/*, */*' }
+  }, 90000);
+
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+
+  if (ct.includes('audio/') || ct.includes('application/octet-stream')) {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (!buf.length) throw new Error('Empty audio stream');
+    return { media: buf, mime: 'audio/mpeg', isUrl: false };
   }
-  throw new Error(lastErr);
+
+  const json = await res.json().catch(() => null);
+  console.log('[song] API JSON:', JSON.stringify(json).slice(0, 800));
+
+  const dlUrl = findDownloadUrl(json);
+  if (!dlUrl) throw new Error(json?.error || json?.message || 'Download link not found');
+
+  return { media: dlUrl, mime: 'audio/mpeg', isUrl: true };
 }
 
 export default {
@@ -245,25 +224,33 @@ export default {
       if (txt !== '1' && txt !== '2' && txt !== '3') return;
 
       const stanzaId = inner?.extendedTextMessage?.contextInfo?.stanzaId;
-      if (!stanzaId) {
-        console.log('[song] No stanzaId - user did not reply to bot message');
-        return;
-      }
+      if (!stanzaId) return;
+
       const sessions = getSongSessions(inst);
       const session = sessions.get(stanzaId) || GLOBAL_SESSIONS.get(stanzaId);
-      if (!session) {
-        console.log('[song] No session for:', stanzaId, 'available:', [...sessions.keys()]);
+      if (!session) return;
+      if (Date.now() - session.createdAt > SESSION_TTL_MS) {
+        sessions.delete(stanzaId);
+        GLOBAL_SESSIONS.delete(stanzaId);
         return;
       }
-      if (Date.now() - session.createdAt > SESSION_TTL_MS) { sessions.delete(stanzaId); GLOBAL_SESSIONS.delete(stanzaId); return; }
 
       const from = m.key.remoteJid;
       await sock.sendMessage(from, { react: { text: '⬇️', key: m.key } }).catch(() => {});
-      const { media, mime } = await fetchMp3Audio(session.url);
+      await sock.sendMessage(from, { text: '⏳ *Downloading...*\nThawa tikak inna, song eka enawa...' }, { quoted: m }).catch(() => {});
+
+      const result = await fetchMp3Audio(session.url);
       const safeName = sanitizeFilename(session.title);
-      if (txt === '1') await sock.sendMessage(from, { audio: media, mimetype: mime, ptt: false }, { quoted: m });
-      else if (txt === '2') await sock.sendMessage(from, { document: media, mimetype: mime, fileName: `${safeName}.mp3`, caption: `🎵 *${session.title}*\n👤 ${session.author}` }, { quoted: m });
-      else if (txt === '3') await sock.sendMessage(from, { audio: media, mimetype: mime, ptt: true }, { quoted: m });
+      const audioSource = result.isUrl ? { url: result.media } : result.media;
+
+      if (txt === '1') {
+        await sock.sendMessage(from, { audio: audioSource, mimetype: result.mime, ptt: false }, { quoted: m });
+      } else if (txt === '2') {
+        await sock.sendMessage(from, { document: audioSource, mimetype: result.mime, fileName: `${safeName}.mp3`, caption: `🎵 *${session.title}*\n👤 ${session.author}` }, { quoted: m });
+      } else if (txt === '3') {
+        await sock.sendMessage(from, { audio: audioSource, mimetype: result.mime, ptt: true }, { quoted: m });
+      }
+
       await sock.sendMessage(from, { react: { text: '✅', key: m.key } }).catch(() => {});
     } catch (e) {
       console.error(`[${inst?.sessionId}] song reply error:`, e?.message || e);
