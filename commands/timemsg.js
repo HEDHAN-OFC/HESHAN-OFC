@@ -2,9 +2,11 @@ import { saveSettings } from '../auth.js';
 
 const FOOTER = '> *ᴩᴏᴡᴇᴇʀᴇᴅ ʙʏ ʜᴇꜱʜᴀɴ ᴏꜰᴄ*';
 
-let schedulerStarted = false;
-const activeInstances = new Map();
-const sentTracker = new Map();
+const shared = (globalThis.__HESHAN_TIMEMSG__ ||= {
+  started: false,
+  instances: new Map(),
+  sentTracker: new Map()
+});
 
 function getSLNow() {
   const now = new Date();
@@ -15,7 +17,6 @@ function getSLNow() {
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
-    second: '2-digit',
     hour12: false
   }).formatToParts(now);
 
@@ -87,7 +88,7 @@ function ensureList(settings) {
 export async function dispatchTimeMessage(inst, item) {
   const sock = getLiveSock(inst, null);
   if (!sock || inst?.connState !== 'connected') {
-    throw new Error('Bot WhatsApp is not connected right now');
+    throw new Error(`Bot is not connected (state: ${inst?.connState || 'offline'})`);
   }
 
   const num = normalizePhone(item?.number);
@@ -113,13 +114,13 @@ export async function dispatchTimeMessage(inst, item) {
 async function runSchedulerTick() {
   const { totalMins, dateStr } = getSLNow();
 
-  if (sentTracker.size > 500) {
-    for (const [k, ts] of sentTracker.entries()) {
-      if (Date.now() - ts > 48 * 3600 * 1000) sentTracker.delete(k);
+  if (shared.sentTracker.size > 500) {
+    for (const [k, ts] of shared.sentTracker.entries()) {
+      if (Date.now() - ts > 48 * 3600 * 1000) shared.sentTracker.delete(k);
     }
   }
 
-  for (const [sid, inst] of activeInstances.entries()) {
+  for (const [sid, inst] of shared.instances.entries()) {
     try {
       const s = inst?.settings;
       if (!s || s.timeMsgEnabled === false) continue;
@@ -134,7 +135,6 @@ async function runSchedulerTick() {
         const targetMins = parseTimeToMins(item.time);
         if (targetMins < 0) continue;
 
-        // Trigger on exact minute OR within 2-minute catch-up window if socket just reconnected
         const diff = totalMins - targetMins;
         if (diff < 0 || diff > 2) continue;
 
@@ -143,14 +143,14 @@ async function runSchedulerTick() {
         if (!num || !text) continue;
 
         const key = `${sid}:${item.id || `${num}_${item.time}`}:${dateStr}`;
-        if (sentTracker.has(key)) continue;
-        sentTracker.set(key, Date.now());
+        if (shared.sentTracker.has(key)) continue;
+        shared.sentTracker.set(key, Date.now());
 
         try {
           await dispatchTimeMessage(inst, item);
           console.log(`✅ [${sid}] Daily TimeMsg sent to +${num} at ${item.time}`);
         } catch (err) {
-          sentTracker.delete(key);
+          shared.sentTracker.delete(key);
           console.error(`❌ [${sid}] TimeMsg send failed (+${num}):`, err?.message || err);
         }
       }
@@ -161,16 +161,16 @@ async function runSchedulerTick() {
 }
 
 function startSchedulerLoop() {
-  if (schedulerStarted) return;
-  schedulerStarted = true;
+  if (shared.started) return;
+  shared.started = true;
   setInterval(() => {
     runSchedulerTick().catch(() => {});
-  }, 5000); // Check every 5 seconds
+  }, 5000);
 }
 
-function registerInstance(inst) {
+export function registerTimeMsgInstance(inst) {
   if (!inst?.sessionId) return;
-  activeInstances.set(inst.sessionId, inst);
+  shared.instances.set(inst.sessionId, inst);
   startSchedulerLoop();
 }
 
@@ -182,20 +182,25 @@ export default {
   desc: 'Schedule daily automatic messages to specific numbers',
 
   onBoot: async (_sock, inst) => {
-    registerInstance(inst);
+    registerTimeMsgInstance(inst);
   },
 
   onRawMessage: async (_sock, _m, inst) => {
-    registerInstance(inst);
+    registerTimeMsgInstance(inst);
   },
 
   onStatus: async (_sock, _m, inst) => {
-    registerInstance(inst);
+    registerTimeMsgInstance(inst);
+  },
+
+  sendNow: async (inst, item) => {
+    registerTimeMsgInstance(inst);
+    return await dispatchTimeMessage(inst, item);
   },
 
   run: async (sock, msg, ctx) => {
     const inst = ctx.inst;
-    registerInstance(inst);
+    registerTimeMsgInstance(inst);
 
     const liveSock = getLiveSock(inst, sock);
     const s = inst.settings;
