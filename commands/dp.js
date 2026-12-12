@@ -1,4 +1,5 @@
 import { downloadContentFromMessage } from 'baileys';
+import config from '../config.js';
 
 const SET_CMDS = new Set(['setdp', 'setpp', 'changedp']);
 
@@ -33,21 +34,47 @@ function getInvokedCmd(m, prefix) {
   return String(body.split(/\s+/)[0] || '').toLowerCase();
 }
 
+function verifyStrictOwner(sock, m, ctx) {
+  if (ctx?.isOwner === false) return false;
+  if (m?.key?.fromMe) return true;
+
+  const isGroup = String(m?.key?.remoteJid || '').endsWith('@g.us');
+  const rawList = isGroup
+    ? [m?.key?.participant, m?.key?.participantAlt]
+    : [m?.key?.remoteJid, m?.key?.remoteJidAlt];
+
+  const nums = rawList
+    .filter(Boolean)
+    .map((j) => String(j).split('@')[0].split(':')[0].replace(/\D/g, ''))
+    .filter(Boolean);
+
+  const botNum = sock?.user?.id ? String(sock.user.id).split('@')[0].split(':')[0].replace(/\D/g, '') : '';
+  const botLid = sock?.user?.lid ? String(sock.user.lid).split('@')[0].split(':')[0].replace(/\D/g, '') : '';
+
+  const owners = new Set(
+    [...(Array.isArray(config.OWNER) ? config.OWNER : []), botNum, botLid]
+      .map((x) => String(x || '').replace(/\D/g, ''))
+      .filter(Boolean)
+  );
+
+  return nums.some((n) => owners.has(n));
+}
+
 export default {
   name: 'getdp',
   alias: ['dp', 'pp', 'getpp', 'setdp', 'setpp', 'changedp'],
+  owner: true,
   desc: 'WhatsApp DP එක ගන්න (.getdp) සහ Bot DP එක වෙනස් කරන්න (.setdp)',
 
   run: async (sock, m, ctx) => {
+    const liveSock = ctx.inst?.sock || sock;
+    if (!verifyStrictOwner(liveSock, m, ctx)) return;
+
     const invoked = getInvokedCmd(m, ctx.prefix || '.');
     const msg = unwrap(m.message);
 
     // ================= 1) SET DP (.setdp) =================
     if (SET_CMDS.has(invoked)) {
-      if (!ctx.isOwner) {
-        return ctx.reply('❌ Owner ට විතරයි Bot DP එක වෙනස් කරන්න පුළුවන්.');
-      }
-
       try {
         const quoted = unwrap(
           msg?.extendedTextMessage?.contextInfo?.quotedMessage ||
@@ -59,20 +86,20 @@ export default {
           return ctx.reply(`⚠️ Photo එකකට reply කරලා *${ctx.prefix}setdp* ගහන්න (නැත්නම් photo එකේ caption එකට දාන්න).`);
         }
 
-        await sock.sendMessage(ctx.from, { react: { text: '⏳', key: m.key } }).catch(() => {});
+        await liveSock.sendMessage(ctx.from, { react: { text: '⏳', key: m.key } }).catch(() => {});
 
         const stream = await downloadContentFromMessage(imgMsg, 'image');
         const buf = await streamToBuffer(stream);
 
-        const botNum = sock?.user?.id ? sock.user.id.split('@')[0].split(':')[0] : '';
+        const botNum = liveSock?.user?.id ? liveSock.user.id.split('@')[0].split(':')[0] : '';
         if (!botNum) throw new Error('Bot JID not found');
 
-        await sock.updateProfilePicture(`${botNum}@s.whatsapp.net`, buf);
+        await liveSock.updateProfilePicture(`${botNum}@s.whatsapp.net`, buf);
 
-        await sock.sendMessage(ctx.from, { react: { text: '✅', key: m.key } }).catch(() => {});
+        await liveSock.sendMessage(ctx.from, { react: { text: '✅', key: m.key } }).catch(() => {});
         return ctx.reply('✅ Bot Profile Picture (DP) එක සාර්ථකව වෙනස් කළා!');
       } catch (e) {
-        await sock.sendMessage(ctx.from, { react: { text: '❌', key: m.key } }).catch(() => {});
+        await liveSock.sendMessage(ctx.from, { react: { text: '❌', key: m.key } }).catch(() => {});
         return ctx.reply(`❌ DP වෙනස් කරන්න බැරි වුණා: ${e?.message || 'Error'}`);
       }
     }
@@ -98,17 +125,17 @@ export default {
         targetJid = ctxInfo.participant;
       }
 
-      await sock.sendMessage(ctx.from, { react: { text: '⏳', key: m.key } }).catch(() => {});
+      await liveSock.sendMessage(ctx.from, { react: { text: '⏳', key: m.key } }).catch(() => {});
 
       let ppUrl = null;
       try {
-        ppUrl = await sock.profilePictureUrl(targetJid, 'image');
+        ppUrl = await liveSock.profilePictureUrl(targetJid, 'image');
       } catch {
-        ppUrl = await sock.profilePictureUrl(targetJid, 'preview').catch(() => null);
+        ppUrl = await liveSock.profilePictureUrl(targetJid, 'preview').catch(() => null);
       }
 
       if (!ppUrl) {
-        await sock.sendMessage(ctx.from, { react: { text: '❌', key: m.key } }).catch(() => {});
+        await liveSock.sendMessage(ctx.from, { react: { text: '❌', key: m.key } }).catch(() => {});
         return ctx.reply('❌ DP එක ගන්න බැහැ (DP එකක් නැහැ හෝ Privacy දාලා තියෙන්නේ).');
       }
 
@@ -116,7 +143,7 @@ export default {
         ? 'Group Profile Picture'
         : `+${targetJid.split('@')[0].split(':')[0]}`;
 
-      await sock.sendMessage(
+      await liveSock.sendMessage(
         ctx.from,
         {
           image: { url: ppUrl },
@@ -125,9 +152,9 @@ export default {
         { quoted: m }
       );
 
-      await sock.sendMessage(ctx.from, { react: { text: '✅', key: m.key } }).catch(() => {});
+      await liveSock.sendMessage(ctx.from, { react: { text: '✅', key: m.key } }).catch(() => {});
     } catch (e) {
-      await sock.sendMessage(ctx.from, { react: { text: '❌', key: m.key } }).catch(() => {});
+      await liveSock.sendMessage(ctx.from, { react: { text: '❌', key: m.key } }).catch(() => {});
       await ctx.reply(`❌ DP ගන්න බැරි වුණා: ${e?.message || 'Error'}`);
     }
   }
