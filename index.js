@@ -195,19 +195,37 @@ async function handleForInst(inst, m) {
     }
 
     const from = m.key.remoteJid;
-    const ids = [
-      m.key.participant,
-      m.key.participantAlt,
-      m.key.remoteJid,
-      m.key.remoteJidAlt,
-      m.key.fromMe && inst.sock?.user?.id
-    ]
+    const isGroup = from.endsWith('@g.us');
+
+    // Only check the actual sender (participant in groups, remoteJid in DM)
+    const rawSenders = isGroup
+      ? [m.key.participant, m.key.participantAlt]
+      : [m.key.remoteJid, m.key.remoteJidAlt];
+
+    const senderNums = rawSenders
       .filter(Boolean)
-      .map((j) => String(j).split('@')[0].split(':')[0]);
+      .map((j) => String(j).split('@')[0].split(':')[0].replace(/\D/g, ''))
+      .filter(Boolean);
 
     const sender = m.key.participant || from;
-    const senderNum = ids[0] || '';
-    const isOwner = Boolean(m.key.fromMe) || ids.some((n) => config.OWNER.includes(n));
+    const senderNum = senderNums[0] || '';
+
+    const botNum = inst.sock?.user?.id
+      ? String(inst.sock.user.id).split('@')[0].split(':')[0].replace(/\D/g, '')
+      : '';
+    const botLid = inst.sock?.user?.lid
+      ? String(inst.sock.user.lid).split('@')[0].split(':')[0].replace(/\D/g, '')
+      : '';
+
+    const allowedOwners = new Set(
+      [...(Array.isArray(config.OWNER) ? config.OWNER : []), botNum, botLid]
+        .map((x) => String(x || '').replace(/\D/g, ''))
+        .filter(Boolean)
+    );
+
+    const isOwner =
+      Boolean(m.key.fromMe) ||
+      senderNums.some((n) => allowedOwners.has(n));
 
     if (inst.settings.mode === 'private' && !isOwner) return;
 
