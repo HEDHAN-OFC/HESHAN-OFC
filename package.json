@@ -1,10 +1,15 @@
 {
   "name": "wa-multidevice-bot",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "type": "module",
   "main": "index.js",
-  "scripts": { "start": "node --max-old-space-size=384 index.js" },
-  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node --max-old-space-size=384 index.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
   "dependencies": {
     "baileys": "^7.0.2",
     "@hapi/boom": "^10.0.1",
@@ -26,6 +31,8 @@
     "node-cache": "^5.1.2",
     "google-tts-api": "^2.0.2",
     "yt-search": "^2.12.1",
-    "@distube/ytdl-core": "^4.14.4"
-  }
+    "@distube/ytdl-core": "^4.14.4",
+    "compression": "^1.7.4"
+  },
+  "description": "HESHAN OFC — multi-session WhatsApp bot (Baileys v7, MongoDB, web panel)"
 }
