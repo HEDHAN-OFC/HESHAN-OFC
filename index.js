@@ -24,20 +24,35 @@ import {
   getPassword,
   regenPassword,
   listSessions,
-  ensureSessionRecord
+  ensureSessionRecord,
+  deleteSession
 } from './auth.js';
+import NodeCache from 'node-cache';
+import { createRegistry } from './lib/registry.js';
+import { getText, unwrapMessage, jidNum } from './lib/utils.js';
+
+// Optional gzip (graceful if the package is not installed yet)
+let compression = null;
+try {
+  compression = (await import('compression')).default;
+} catch {
+  console.warn('ℹ️ "compression" not installed — run npm install for gzip responses.');
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const logger = pino({ level: 'silent' });
 const defaultSessionId = String(config.SESSION_ID || 'heshan-ofc-main').trim();
 
-const commands = new Map();
+const registry = createRegistry(path.join(__dirname, 'commands'));
+const commands = registry.commands;
 const instances = new Map();
 let cachedVersion = null;
+const seen = new NodeCache({ stdTTL: 120, checkperiod: 60, useClones: false }); // duplicate-message guard
 
 // Preload logo buffer once at startup
 function loadLogoBuffer() {
   const candidates = [
+    path.join(__dirname, 'public', 'assets', 'img', 'logo.jpg'),
     path.join(__dirname, 'img.jpg'),
     path.join(__dirname, 'public', 'img.jpg'),
     path.join(__dirname, 'assets', 'img.jpg')
@@ -52,61 +67,34 @@ function loadLogoBuffer() {
 }
 const logoBuffer = loadLogoBuffer();
 
-// ---------- load commands/ & plugin schemas ----------
+// ---------- commands / plugin schemas (see lib/registry.js) ----------
 async function loadCommands() {
-  commands.clear();
-  const dir = path.join(__dirname, 'commands');
-  if (!fs.existsSync(dir)) return;
-
-  const files = fs.readdirSync(dir).filter((x) => x.endsWith('.js'));
-  for (const f of files) {
-    try {
-      const mod = await import(`${pathToFileURL(path.join(dir, f)).href}?v=${Date.now()}`);
-      const c = mod?.default;
-      if (!c?.name || typeof c.run !== 'function') {
-        console.warn(`⚠️ Skipping invalid command: ${f}`);
-        continue;
-      }
-      commands.set(String(c.name).toLowerCase(), c);
-      (Array.isArray(c.alias) ? c.alias : []).forEach((al) => {
-        if (al) commands.set(String(al).toLowerCase(), c);
-      });
-    } catch (e) {
-      console.error(`❌ ${f}:`, e?.message || e);
-    }
-  }
-  console.log(`✅ Commands loaded: ${new Set(commands.values()).size}`);
+  const r = await registry.load();
+  console.log(`✅ Commands loaded: ${r.commands} (files: ${r.files}${r.errors ? `, errors: ${r.errors}` : ''})`);
+  return r;
 }
+const getPluginSchemas = () => registry.schemas();
+const getPluginDefaults = () => registry.defaults();
 
-function getPluginSchemas() {
-  const schemas = [];
-  for (const cmd of new Set(commands.values())) {
-    if (cmd?.settingsSchema?.section && Array.isArray(cmd.settingsSchema.fields)) {
-      schemas.push(cmd.settingsSchema);
-    }
-  }
-  return schemas;
+const fire = (fn) => {
+  try {
+    Promise.resolve(fn()).catch(() => {});
+  } catch {}
+};
+
+function getStats() {
+  let connected = 0;
+  for (const i of instances.values()) if (i.connState === 'connected') connected++;
+  return {
+    sessions: instances.size,
+    connected,
+    commands: registry.unique.length,
+    db: mongoose.connection.readyState === 1 ? 'connected ✅' : 'disconnected ❌'
+  };
 }
-
-function getPluginDefaults() {
-  const defs = {};
-  for (const s of getPluginSchemas()) {
-    for (const f of s.fields) {
-      if (f?.key) defs[f.key] = f.default;
-    }
-  }
-  return defs;
-}
-
-const getText = (msg) =>
-  msg?.conversation ||
-  msg?.extendedTextMessage?.text ||
-  msg?.imageMessage?.caption ||
-  msg?.videoMessage?.caption ||
-  '';
 
 // ---------- Multi-Instance Manager ----------
-function createInstance(sid) {
+function createInstance(sid, opts = {}) {
   const cleanId = String(sid || '').trim();
   if (!cleanId) throw new Error('Invalid session ID');
   if (instances.has(cleanId)) return instances.get(cleanId);
@@ -126,66 +114,65 @@ function createInstance(sid) {
     restarting: false,
     openedAt: 0,
     failStreak: 0,
-    startedAt: Date.now()
+    startedAt: Date.now(),
+    lastActive: Date.now(),
+    everConnected: false,
+    keep: Boolean(opts.keep),
+    destroyed: false,
+    cooldowns: new Map(),
+    groupCache: new NodeCache({ stdTTL: 300, checkperiod: 120, useClones: false }),
+    retryCache: new NodeCache({ stdTTL: 600, checkperiod: 300, useClones: false }),
+    flushCreds: null,
+    save: () => saveSettings(inst.settings, cleanId)
   };
 
   instances.set(cleanId, inst);
   return inst;
 }
 
-async function initInstance(sid) {
+async function initInstance(sid, opts = {}) {
   const cleanId = String(sid || '').trim();
   await ensureSessionRecord(cleanId, config.DEFAULTS);
-  const inst = createInstance(cleanId);
+  const inst = createInstance(cleanId, opts);
   inst.settings = await loadSettings(config.DEFAULTS, cleanId, getPluginDefaults());
   inst.webPassword = await getPassword(cleanId);
   if (!inst.sock && !inst.restarting) {
     await startBotFor(inst, 0);
   }
-  for (const cmd of new Set(commands.values())) {
-    if (typeof cmd.onBoot === 'function') {
-      cmd.onBoot(inst.sock, inst).catch(() => {});
-    }
-  }
+  for (const cmd of registry.hooks.onBoot) fire(() => cmd.onBoot(inst.sock, inst));
   return inst;
 }
 
 async function handleForInst(inst, m) {
   try {
-    if (!m?.message) return;
+    if (!m?.message || inst.destroyed) return;
+
+    // Drop duplicates (WhatsApp can redeliver the same message)
+    const mid = m.key?.id;
+    if (mid) {
+      const dk = `${inst.sessionId}:${mid}`;
+      if (seen.has(dk)) return;
+      seen.set(dk, 1);
+    }
+    inst.lastActive = Date.now();
+    const { hooks } = registry; // pre-indexed hook lists: no per-message scanning
 
     // 1) Status Broadcast Hook (Auto Status Seen / React)
     if (m.key?.remoteJid === 'status@broadcast') {
-      for (const cmd of new Set(commands.values())) {
-        if (typeof cmd.onStatus === 'function') {
-          cmd.onStatus(inst.sock, m, inst).catch(() => {});
-        }
-      }
+      for (const cmd of hooks.onStatus) fire(() => cmd.onStatus(inst.sock, m, inst));
       return;
     }
 
     // 2) Raw Message Hook (Anti-Delete, Anti-View-Once, etc.)
-    for (const cmd of new Set(commands.values())) {
-      if (typeof cmd.onRawMessage === 'function') {
-        cmd.onRawMessage(inst.sock, m, inst).catch(() => {});
-      }
-    }
+    for (const cmd of hooks.onRawMessage) fire(() => cmd.onRawMessage(inst.sock, m, inst));
 
-    let msg = m.message;
-    if (msg.ephemeralMessage) msg = msg.ephemeralMessage.message;
-    if (msg.viewOnceMessageV2) msg = msg.viewOnceMessageV2.message;
+    const msg = unwrapMessage(m.message);
     if (!msg) return;
-
     const text = getText(msg).trim();
+    if (!text) return;
 
-    // 3) Non-prefix Message Hook (Status Save keywords, etc.)
-    if (text) {
-      for (const cmd of new Set(commands.values())) {
-        if (typeof cmd.onMessage === 'function') {
-          cmd.onMessage(inst.sock, m, inst, text).catch(() => {});
-        }
-      }
-    }
+    // 3) Non-prefix Message Hook (Status Save keywords, Anti-Link, etc.)
+    for (const cmd of hooks.onMessage) fire(() => cmd.onMessage(inst.sock, m, inst, text));
 
     const prefix = inst.settings.prefix || '.';
     if (!text.startsWith(prefix)) return;
@@ -201,32 +188,18 @@ async function handleForInst(inst, m) {
     const rawSenders = isGroup
       ? [m.key.participant, m.key.participantAlt]
       : [m.key.remoteJid, m.key.remoteJidAlt];
-
-    const senderNums = rawSenders
-      .filter(Boolean)
-      .map((j) => String(j).split('@')[0].split(':')[0].replace(/\D/g, ''))
-      .filter(Boolean);
+    const senderNums = rawSenders.map(jidNum).filter(Boolean);
 
     const sender = m.key.participant || from;
     const senderNum = senderNums[0] || '';
 
-    const botNum = inst.sock?.user?.id
-      ? String(inst.sock.user.id).split('@')[0].split(':')[0].replace(/\D/g, '')
-      : '';
-    const botLid = inst.sock?.user?.lid
-      ? String(inst.sock.user.lid).split('@')[0].split(':')[0].replace(/\D/g, '')
-      : '';
+    const allowedOwners = new Set([
+      ...config.OWNER,
+      jidNum(inst.sock?.user?.id),
+      jidNum(inst.sock?.user?.lid)
+    ].filter(Boolean));
 
-    const allowedOwners = new Set(
-      [...(Array.isArray(config.OWNER) ? config.OWNER : []), botNum, botLid]
-        .map((x) => String(x || '').replace(/\D/g, ''))
-        .filter(Boolean)
-    );
-
-    const isOwner =
-      Boolean(m.key.fromMe) ||
-      senderNums.some((n) => allowedOwners.has(n));
-
+    const isOwner = Boolean(m.key.fromMe) || senderNums.some((n) => allowedOwners.has(n));
     if (inst.settings.mode === 'private' && !isOwner) return;
 
     const body = text.slice(prefix.length).trim();
@@ -237,11 +210,22 @@ async function handleForInst(inst, m) {
     if (!cmd) return;
     if (cmd.owner && !isOwner) return;
 
+    // Per-user cooldown (owner exempt) — protects the bot from spam floods
+    if (!isOwner && config.COOLDOWN_MS > 0) {
+      const key = senderNum || sender;
+      const now = Date.now();
+      if (now - (inst.cooldowns.get(key) || 0) < config.COOLDOWN_MS) return;
+      inst.cooldowns.set(key, now);
+    }
+
     const ctx = {
       from,
       sender,
       senderNum,
+      senderNums,
+      isGroup,
       isOwner,
+      cmd: String(cmdName).toLowerCase(),
       args,
       text: args.join(' '),
       prefix,
@@ -250,21 +234,34 @@ async function handleForInst(inst, m) {
       commands,
       inst,
       startedAt: inst.startedAt,
+      save: inst.save,
+      reload: loadCommands,
+      stats: getStats,
       reply: (t) => inst.sock.sendMessage(from, { text: String(t) }, { quoted: m })
     };
 
-    await cmd.run(inst.sock, m, ctx);
+    try {
+      await cmd.run(inst.sock, m, ctx);
+    } catch (err) {
+      console.error(`❌ [${inst.sessionId}] .${cmd.name} failed:`, err?.stack || err?.message || err);
+      const why = isOwner ? `\n_${String(err?.message || err).slice(0, 160)}_` : '';
+      inst.sock?.sendMessage(from, { text: `⚠️ *${prefix}${cmd.name}* failed. Please try again.${why}` }, { quoted: m }).catch(() => {});
+    }
   } catch (err) {
     console.error(`❌ [${inst.sessionId}] Handle error:`, err?.message || err);
   }
 }
 
 async function startBotFor(inst, delayMs = 0) {
-  if (inst.restarting) return;
+  if (inst.restarting || inst.destroyed) return;
   inst.restarting = true;
 
   if (delayMs > 0) {
     await new Promise((r) => setTimeout(r, delayMs));
+  }
+  if (inst.destroyed) {
+    inst.restarting = false;
+    return;
   }
 
   try {
@@ -284,6 +281,29 @@ async function startBotFor(inst, delayMs = 0) {
       cachedVersion = latest.version;
     }
 
+    const getGroupMeta = async (jid) => {
+      const hit = inst.groupCache.get(jid);
+      if (hit) return hit;
+      try {
+        const meta = await nextSock.groupMetadata(jid);
+        inst.groupCache.set(jid, meta);
+        return meta;
+      } catch {
+        return undefined; // Baileys falls back to its own fetch
+      }
+    };
+
+    // creds.update fires in bursts: write once per second instead of every time
+    let credsTimer = null;
+    const saveCredsSoon = () => {
+      clearTimeout(credsTimer);
+      credsTimer = setTimeout(() => saveCreds().catch(() => {}), 1000);
+    };
+    inst.flushCreds = () => {
+      clearTimeout(credsTimer);
+      return saveCreds().catch(() => {});
+    };
+
     const nextSock = makeWASocket({
       version: cachedVersion,
       logger,
@@ -294,18 +314,29 @@ async function startBotFor(inst, delayMs = 0) {
       browser: Browsers.macOS('Chrome'),
       markOnlineOnConnect: false,
       syncFullHistory: false,
-      generateHighQualityLinkPreview: false
+      generateHighQualityLinkPreview: false,
+      // ---- speed / stability ----
+      msgRetryCounterCache: inst.retryCache,
+      cachedGroupMetadata: getGroupMeta, // group sends skip a metadata round-trip
+      keepAliveIntervalMs: 25000,
+      connectTimeoutMs: 60000,
+      defaultQueryTimeoutMs: 60000,
+      retryRequestDelayMs: 250
     });
 
     inst.sock = nextSock;
     inst.restarting = false;
 
-    nextSock.ev.on('creds.update', async () => {
-      await saveCreds().catch(() => {});
+    nextSock.ev.on('creds.update', saveCredsSoon);
+    nextSock.ev.on('groups.update', (u) => {
+      for (const g of u || []) if (g?.id) inst.groupCache.del(g.id);
+    });
+    nextSock.ev.on('group-participants.update', (u) => {
+      if (u?.id) inst.groupCache.del(u.id);
     });
 
     nextSock.ev.on('connection.update', async (update) => {
-      if (inst.sock !== nextSock) return;
+      if (inst.sock !== nextSock || inst.destroyed) return;
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
@@ -328,6 +359,7 @@ async function startBotFor(inst, delayMs = 0) {
 
       if (connection === 'open') {
         inst.openedAt = Date.now();
+        inst.everConnected = true;
         console.log(`✅ [${inst.sessionId}] WhatsApp connected`);
         inst.pairingRequested = false;
         inst.activePairCode = null;
@@ -374,7 +406,7 @@ async function startBotFor(inst, delayMs = 0) {
       }
 
       if (connection === 'close') {
-        await saveCreds().catch(() => {});
+        await inst.flushCreds();
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         const isLoggedOut = statusCode === DisconnectReason.loggedOut;
         const isRestartRequired = statusCode === DisconnectReason.restartRequired;
@@ -485,12 +517,41 @@ async function resetSessionForInst(inst) {
 // ---------- Web panel (Privacy-Hardened + Dynamic Plugin Settings) ----------
 function startWeb() {
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1); // behind Render/Heroku/nginx: req.ip = real visitor (rate-limits were shared before)
+  if (compression) app.use(compression());
+  app.use((req, res, next) => {
+    res.set({
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'SAMEORIGIN',
+      'Referrer-Policy': 'strict-origin-when-cross-origin',
+      'Permissions-Policy': 'camera=(), microphone=(), geolocation=()'
+    });
+    next();
+  });
   app.use(express.json({ limit: '64kb' }));
-  app.use(express.static(path.join(__dirname, 'public')));
+  app.use(
+    express.static(path.join(__dirname, 'public'), {
+      extensions: ['html'],
+      setHeaders: (res, file) => {
+        res.setHeader('Cache-Control', file.endsWith('.html') ? 'no-cache' : 'public, max-age=3600');
+      }
+    })
+  );
 
   const tokens = new Map();
   const tries = new Map();
   const pairTries = new Map();
+  const createTries = new Map();
+
+  // purge expired tokens / rate-limit buckets (these maps used to grow forever)
+  setInterval(() => {
+    const now = Date.now();
+    for (const [k, v] of tokens) if (v.exp < now) tokens.delete(k);
+    for (const map of [tries, pairTries, createTries]) {
+      for (const [k, v] of map) if (v.reset < now) map.delete(k);
+    }
+  }, 5 * 60_000).unref();
 
   const same = (a, b) => {
     const x = Buffer.from(String(a));
@@ -512,19 +573,46 @@ function startWeb() {
     res.sendFile(path.join(__dirname, 'public', 'setting.html'));
   });
 
-  app.get('/pair', (req, res) => {
+  app.get(['/pair', '/pair.html'], (req, res) => {
     res.redirect('/#pairSection');
   });
 
+  app.get('/healthz', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json({ ok: true, uptime: Math.floor(process.uptime()), ...getStats() });
+  });
+
+  // Public, owner-only commands hidden — feeds /commands page
+  app.get('/api/commands', (req, res) => {
+    res.set('Cache-Control', 'public, max-age=60');
+    res.json({
+      prefix: config.DEFAULTS.prefix,
+      botName: config.DEFAULTS.botName,
+      commands: registry.unique
+        .filter((c) => !c.owner)
+        .map((c) => ({
+          name: c.name,
+          alias: c.alias || [],
+          desc: c.desc || '',
+          category: c.category || 'Other'
+        }))
+    });
+  });
+
+  let statsCache = { at: 0, linked: 0 };
   app.get('/api/public-stats', async (req, res) => {
     let activeBots = 0;
     for (const inst of instances.values()) {
       if (inst.connState === 'connected') activeBots++;
     }
-    const all = await listSessions(defaultSessionId).catch(() => []);
-    const linkedCount = all.filter((s) => s.linkedNumber).length;
+    if (Date.now() - statsCache.at > 10_000) {
+      // one DB query per 10s total, not per visitor
+      const all = await listSessions(defaultSessionId).catch(() => []);
+      statsCache = { at: Date.now(), linked: all.filter((s) => s.linkedNumber).length };
+    }
+    res.set('Cache-Control', 'no-store');
     res.json({
-      activeBots: Math.max(activeBots, linkedCount),
+      activeBots: Math.max(activeBots, statsCache.linked),
       status: 'operational',
       uptime: Math.floor(process.uptime())
     });
@@ -544,6 +632,18 @@ function startWeb() {
   });
 
   app.post('/api/create-session', async (req, res) => {
+    const now = Date.now();
+    const r = createTries.get(req.ip) || { n: 0, reset: now + 600000 };
+    if (now > r.reset) {
+      r.n = 0;
+      r.reset = now + 600000;
+    }
+    if (r.n >= 6) return res.status(429).json({ error: 'Too many pairing sessions. Please wait a few minutes.' });
+    if (instances.size >= config.MAX_SESSIONS) {
+      return res.status(503).json({ error: 'Server is at capacity right now. Please try again shortly.' });
+    }
+    r.n++;
+    createTries.set(req.ip, r);
     try {
       const newSid = `bot-${crypto.randomBytes(4).toString('hex')}`;
       await initInstance(newSid);
@@ -629,7 +729,7 @@ function startWeb() {
       return res.status(401).json({ error: 'Invalid Phone Number or Password.' });
     }
 
-    const inst = instances.get(targetSid) || (await initInstance(targetSid));
+    const inst = instances.get(targetSid) || (await initInstance(targetSid, { keep: true }));
     inst.webPassword = currentPass;
 
     const token = crypto.randomBytes(24).toString('hex');
@@ -639,7 +739,7 @@ function startWeb() {
 
   app.get('/api/settings', auth, async (req, res) => {
     const targetSid = req.authSessionId;
-    const inst = instances.get(targetSid) || (await initInstance(targetSid));
+    const inst = instances.get(targetSid) || (await initInstance(targetSid, { keep: true }));
     const botNumber = inst.sock?.user ? inst.sock.user.id.split('@')[0].split(':')[0] : null;
     res.json({
       sessionId: inst.sessionId,
@@ -653,7 +753,7 @@ function startWeb() {
 
   app.post('/api/settings', auth, async (req, res) => {
     const targetSid = req.authSessionId;
-    const inst = instances.get(targetSid) || (await initInstance(targetSid));
+    const inst = instances.get(targetSid) || (await initInstance(targetSid, { keep: true }));
     const b = req.body || {};
     const next = { ...inst.settings };
 
@@ -703,7 +803,7 @@ function startWeb() {
   app.post('/api/test-timemsg', auth, async (req, res) => {
     try {
       const targetSid = req.authSessionId;
-      const inst = instances.get(targetSid) || (await initInstance(targetSid));
+      const inst = instances.get(targetSid) || (await initInstance(targetSid, { keep: true }));
       const tmCmd = commands.get('timemsg');
       if (!tmCmd || typeof tmCmd.sendNow !== 'function') {
         return res.status(500).json({ error: 'timemsg plugin not loaded on server' });
@@ -720,7 +820,7 @@ function startWeb() {
 
   app.post('/api/password', auth, async (req, res) => {
     const targetSid = req.authSessionId;
-    const inst = instances.get(targetSid) || (await initInstance(targetSid));
+    const inst = instances.get(targetSid) || (await initInstance(targetSid, { keep: true }));
     inst.webPassword = await regenPassword(inst.sessionId);
 
     for (const [tk, rec] of tokens.entries()) {
@@ -738,23 +838,83 @@ function startWeb() {
     res.json({ ok: true, message: 'New password sent to your WhatsApp.' });
   });
 
-  app.listen(config.PORT, () => {
+  // 404 (pages get the styled page, API gets JSON)
+  app.use((req, res) => {
+    if (req.path.startsWith('/api/')) return res.status(404).json({ error: 'Not found' });
+    res.status(404).sendFile(path.join(__dirname, 'public', '404.html'));
+  });
+  app.use((err, req, res, next) => {
+    console.error('web error:', err?.message || err);
+    res.status(err?.status || 500).json({ error: 'Server error' });
+  });
+
+  return app.listen(config.PORT, () => {
     console.log(`🌐 Web panel: http://localhost:${config.PORT}`);
   });
 }
 
+// ---------- housekeeping ----------
+async function destroyInstance(inst, { wipe = false } = {}) {
+  inst.destroyed = true;
+  try {
+    inst.sock?.ev.removeAllListeners();
+    inst.sock?.ws?.close();
+  } catch {}
+  inst.groupCache?.close();
+  inst.retryCache?.close();
+  instances.delete(inst.sessionId);
+  if (wipe) await deleteSession(inst.sessionId).catch(() => {});
+  console.log(`🧹 Released idle pairing session ${inst.sessionId}`);
+}
+
+function startSweeper() {
+  setInterval(() => {
+    const now = Date.now();
+    for (const inst of [...instances.values()]) {
+      // visitors who clicked "Pair" but never linked: free the socket + DB rows
+      if (
+        !inst.keep &&
+        !inst.everConnected &&
+        inst.sessionId !== defaultSessionId &&
+        now - inst.startedAt > config.UNLINKED_TTL_MS
+      ) {
+        destroyInstance(inst, { wipe: true });
+        continue;
+      }
+      for (const [k, t] of inst.cooldowns) if (now - t > 60_000) inst.cooldowns.delete(k);
+    }
+  }, 2 * 60_000).unref();
+}
+
+let shuttingDown = false;
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`🛑 ${signal} — saving sessions before exit...`);
+  setTimeout(() => process.exit(0), 8000).unref();
+  await Promise.allSettled([...instances.values()].map((i) => i.flushCreds?.()));
+  await mongoose.disconnect().catch(() => {});
+  process.exit(0);
+}
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => shutdown(sig));
+
 // ---------- boot ----------
 (async () => {
-  await mongoose.connect(config.MONGODB_URI);
+  if (!config.MONGODB_URI) {
+    console.error('❌ MONGODB_URI is not set. Add it to your environment (see .env.example).');
+    process.exit(1);
+  }
+  await mongoose.connect(config.MONGODB_URI, { maxPoolSize: 20, serverSelectionTimeoutMS: 15000 });
   console.log(`✅ MongoDB connected`);
   await loadCommands();
   startWeb();
+  startSweeper();
 
-  await initInstance(defaultSessionId);
+  await initInstance(defaultSessionId, { keep: true });
   const saved = await listSessions(defaultSessionId);
   for (const s of saved) {
     if (s.sessionId !== defaultSessionId && s.linkedNumber) {
-      initInstance(s.sessionId).catch((e) =>
+      initInstance(s.sessionId, { keep: true }).catch((e) =>
         console.error(`[${s.sessionId}] restore error:`, e?.message || e)
       );
     }
