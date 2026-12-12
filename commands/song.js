@@ -3,20 +3,21 @@ import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
+import ffmpegPath from 'ffmpeg-static';
 
 // ───────────── Config ─────────────
 const API_BASE = 'https://api.chamindu.site/api/v1/youtube/mp3';
 const API_KEY = process.env.CHAMA_API_KEY || 'chama_api_9c55e3c6d014abbdf65054f9046a920b';
 const QUALITY = '320kbps';
-const MENU_TTL = 15 * 60 * 1000;      // how long the 1/2/3 menu stays active
-const INFO_FRESH = 3 * 60 * 1000;     // reuse prefetched download link for this long
-const MAX_BYTES = 100 * 1024 * 1024;  // max download size
+const MENU_TTL = 15 * 60 * 1000;
+const INFO_FRESH = 3 * 60 * 1000;
+const MAX_BYTES = 100 * 1024 * 1024;
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
 
 // ───────────── State ─────────────
-const pending = new Map();   // menuMsgId -> { videoId, title, sender, from, ts, info, infoTs }
-const handled = new Set();   // processed reply ids (dedupe)
+const pending = new Map();
+const handled = new Set();
 
 const trim = (map, max) => {
   while (map.size > max) map.delete(map.keys().next().value);
@@ -50,7 +51,6 @@ function unwrap(raw) {
 
 const getText = (msg) => msg?.conversation || msg?.extendedTextMessage?.text || '';
 
-// "1", "1️⃣", " 1 " -> "1"
 const normalizeChoice = (s) => String(s || '').replace(/[\uFE0F\u20E3\s]/g, '');
 
 const extractVideoId = (s) => {
@@ -73,7 +73,6 @@ function findVideos(node, out = [], limit = 8) {
 }
 
 async function searchYouTube(query) {
-  // 1) yt-search package if installed
   try {
     const mod = await import('yt-search');
     const yts = mod.default || mod;
@@ -90,7 +89,6 @@ async function searchYouTube(query) {
     }
   } catch {}
 
-  // 2) Fallback: parse the YouTube results page
   const res = await fetchT(
     `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&sp=EgIQAQ%3D%3D`,
     { headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9', Cookie: 'CONSENT=YES+1' } },
@@ -125,7 +123,9 @@ async function fetchAudioInfo(videoId) {
       const res = await fetchT(url, {}, 45000);
       const text = await res.text();
       let json = null;
-      try { json = JSON.parse(text); } catch {}
+      try {
+        json = JSON.parse(text);
+      } catch {}
 
       const d = json?.data;
       if (res.ok && json?.status && d?.download_url) {
@@ -135,41 +135,64 @@ async function fetchAudioInfo(videoId) {
       const apiMsg =
         json?.message || json?.error || d?.message || d?.error || text.slice(0, 150) || 'no details';
       lastErr = `API error (HTTP ${res.status}, ${q}): ${apiMsg}`;
-      console.error(`[song] ${lastErr} | video=${videoId}`);
     } catch (e) {
       lastErr = `API request failed (${q}): ${e?.message || e}`;
-      console.error(`[song] ${lastErr} | video=${videoId}`);
     }
   }
   throw new Error(lastErr);
 }
 
 async function downloadBuffer(url) {
-  const res = await fetchT(url, { headers: { 'User-Agent': UA } }, 180000);
+  const res = await fetchT(
+    url,
+    {
+      headers: {
+        'User-Agent': UA,
+        Accept: '*/*'
+      }
+    },
+    180000
+  );
   if (!res.ok) throw new Error(`Audio download failed (HTTP ${res.status})`);
+
+  const ctype = String(res.headers.get('content-type') || '').toLowerCase();
+  if (ctype.includes('text/html')) {
+    throw new Error('Download link returned an invalid HTML page instead of audio');
+  }
+
   const len = Number(res.headers.get('content-length') || 0);
   if (len > MAX_BYTES) throw new Error('Audio file is too large to send');
+
   const buf = Buffer.from(await res.arrayBuffer());
-  if (!buf.length) throw new Error('Downloaded audio is empty');
+  if (!buf || buf.length < 2048) throw new Error('Downloaded audio file is empty or corrupt');
   if (buf.length > MAX_BYTES) throw new Error('Audio file is too large to send');
+
+  // Guard against HTML/JSON responses disguised without content-type
+  const head = buf.subarray(0, 32).toString('utf8').trim().toLowerCase();
+  if (head.startsWith('<!doctype') || head.startsWith('<html') || head.startsWith('{')) {
+    throw new Error('Invalid audio stream from server');
+  }
+
   return buf;
 }
 
-// Optional ffmpeg conversion (returns null if ffmpeg is missing or fails)
+// Uses ffmpeg-static binary so it always works on Render
 async function convert(buf, outExt, ffArgs) {
+  const bin = ffmpegPath || 'ffmpeg';
   const id = crypto.randomBytes(6).toString('hex');
   const inp = path.join(os.tmpdir(), `song_${id}.in`);
   const out = path.join(os.tmpdir(), `song_${id}.${outExt}`);
   try {
     await fs.writeFile(inp, buf);
     await new Promise((resolve, reject) => {
-      const p = spawn('ffmpeg', ['-y', '-i', inp, '-vn', ...ffArgs, out], { stdio: 'ignore' });
+      const p = spawn(bin, ['-y', '-i', inp, '-vn', ...ffArgs, out], { stdio: 'ignore' });
       p.on('error', reject);
       p.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg exit ${code}`))));
     });
     const result = await fs.readFile(out);
-    return result.length ? result : null;
-  } catch {
+    return result.length > 1024 ? result : null;
+  } catch (e) {
+    console.error('[song] ffmpeg convert error:', e?.message || e);
     return null;
   } finally {
     fs.unlink(inp).catch(() => {});
@@ -179,11 +202,7 @@ async function convert(buf, outExt, ffArgs) {
 
 // ───────────── Menu ─────────────
 function buildMenu(info) {
-  const lines = [
-    `🎵 *SONG DOWNLOADER*`,
-    ``,
-    `📌 *${info.title}*`
-  ];
+  const lines = [`🎵 *SONG DOWNLOADER*`, ``, `📌 *${info.title}*`];
   if (info.channel) lines.push(`👤 ${info.channel}`);
   const meta = [info.duration && `⏱️ ${info.duration}`, info.views && `👁️ ${info.views}`]
     .filter(Boolean)
@@ -223,28 +242,36 @@ async function handleChoice(sock, m, pend, n) {
       pend.infoTs = Date.now();
     }
 
-    const buffer = await downloadBuffer(info.url);
+    const rawBuf = await downloadBuffer(info.url);
     const title = safeName(info.title || pend.title);
     const opt = { quoted: m };
 
     if (n === 1) {
-      await sock.sendMessage(from, { audio: buffer, mimetype: 'audio/mp4', ptt: false }, opt);
+      // Re-encode to clean standard MP3 so WhatsApp plays it reliably without 0:00 error
+      const mp3 = await convert(rawBuf, 'mp3', ['-c:a', 'libmp3lame', '-b:a', '128k', '-ar', '44100']);
+      const finalAudio = mp3 || rawBuf;
+      const mime = mp3 ? 'audio/mpeg' : 'audio/mp4';
+      await sock.sendMessage(
+        from,
+        { audio: finalAudio, mimetype: mime, fileName: `${title}.mp3`, ptt: false },
+        opt
+      );
     } else if (n === 2) {
-      const mp3 = await convert(buffer, 'mp3', ['-c:a', 'libmp3lame', '-b:a', '192k']);
+      const mp3 = await convert(rawBuf, 'mp3', ['-c:a', 'libmp3lame', '-b:a', '192k', '-ar', '44100']);
       await sock.sendMessage(
         from,
         mp3
           ? { document: mp3, mimetype: 'audio/mpeg', fileName: `${title}.mp3`, caption: `🎵 ${title}` }
-          : { document: buffer, mimetype: 'audio/mp4', fileName: `${title}.m4a`, caption: `🎵 ${title}` },
+          : { document: rawBuf, mimetype: 'audio/mp4', fileName: `${title}.m4a`, caption: `🎵 ${title}` },
         opt
       );
     } else {
-      const opus = await convert(buffer, 'ogg', ['-c:a', 'libopus', '-b:a', '64k', '-ac', '1']);
+      const opus = await convert(rawBuf, 'ogg', ['-c:a', 'libopus', '-b:a', '64k', '-ac', '1', '-ar', '48000']);
       await sock.sendMessage(
         from,
         opus
           ? { audio: opus, mimetype: 'audio/ogg; codecs=opus', ptt: true }
-          : { audio: buffer, mimetype: 'audio/mp4', ptt: true },
+          : { audio: rawBuf, mimetype: 'audio/mpeg', ptt: true },
         opt
       );
     }
@@ -259,7 +286,6 @@ async function handleChoice(sock, m, pend, n) {
   }
 }
 
-// Only reacts to 1/2/3 sent as a REPLY to a song menu. Everything else is ignored.
 async function handleIncoming(sock, m) {
   try {
     if (!m?.message || !m.key?.id || m.key.remoteJid === 'status@broadcast') return;
@@ -295,7 +321,6 @@ function ensureHook(sock) {
   sock.ev.on('messages.upsert', ({ messages }) => {
     for (const m of messages || []) handleIncoming(sock, m);
   });
-  console.log('[song] reply hook registered');
 }
 
 // ───────────── Command ─────────────
@@ -304,7 +329,6 @@ export default {
   alias: ['play', 'ytmp3', 'yta'],
   desc: 'Download a song (Audio / Document / Voice Note)',
 
-  // If the loader calls onRawMessage, this also registers the reply hook early
   onRawMessage: async (sock, m) => {
     ensureHook(sock);
     await handleIncoming(sock, m);
@@ -341,7 +365,6 @@ export default {
 
       const idFromUrl = extractVideoId(query);
       if (idFromUrl) {
-        // Link given: get title/thumbnail from the download API itself
         info = await fetchAudioInfo(idFromUrl);
         video = { videoId: idFromUrl, title: info.title, channel: '', duration: '', views: '' };
       } else {
