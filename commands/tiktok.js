@@ -80,8 +80,13 @@ function parseTikTokPayload(payload) {
     root?.cover,
     root?.thumbnail,
     root?.origin_cover,
+    root?.dynamic_cover,
+    root?.image,
     videoObj?.cover,
-    videoObj?.origin_cover
+    videoObj?.origin_cover,
+    videoObj?.thumbnail,
+    authorObj?.avatar,
+    authorObj?.avatar_larger
   ]);
 
   const title = String(root?.title || root?.desc || root?.caption || 'TikTok Video').trim();
@@ -105,6 +110,24 @@ async function fetchTikTokData(tiktokUrl) {
     throw new Error(data?.message || data?.error || 'Could not fetch TikTok media links');
   }
   return parsed;
+}
+
+async function fetchCoverBuffer(coverUrl) {
+  if (!coverUrl) return null;
+  try {
+    const res = await axios.get(coverUrl, {
+      responseType: 'arraybuffer',
+      timeout: 7000,
+      headers: {
+        'User-Agent': 'Mozilla/5.0',
+        Referer: 'https://www.tiktok.com/'
+      }
+    });
+    const buf = Buffer.from(res.data);
+    return buf && buf.length > 512 ? buf : null;
+  } catch {
+    return null;
+  }
 }
 
 export default {
@@ -231,7 +254,23 @@ export default {
         `${FOOTER}`;
 
       const activeSock = getLiveSock(ctx.inst, liveSock);
-      const sentCard = await activeSock.sendMessage(ctx.from, { text: cardText }, { quoted: msg });
+      let sentCard = null;
+
+      // Send with TikTok video thumbnail image if available
+      const coverBuf = await fetchCoverBuffer(info.cover);
+      if (coverBuf) {
+        try {
+          sentCard = await activeSock.sendMessage(
+            ctx.from,
+            { image: coverBuf, caption: cardText },
+            { quoted: msg }
+          );
+        } catch {}
+      }
+
+      if (!sentCard) {
+        sentCard = await activeSock.sendMessage(ctx.from, { text: cardText }, { quoted: msg });
+      }
 
       const cardId = sentCard?.key?.id;
       if (cardId) {
