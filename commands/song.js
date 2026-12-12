@@ -53,7 +53,7 @@ function extractUrl(payload) {
 
 async function searchSong(query) {
   const clean = String(query || '').trim();
-  const ytMatch = clean.match(/(?:v=|youtu\.be\/|shorts\/|embed\/)([A-Za-z0-9_-]{11})/i);
+  const ytMatch = clean.match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([A-Za-z0-9_-]{11})/i);
 
   if (ytMatch) {
     const vid = ytMatch[1];
@@ -98,10 +98,11 @@ async function searchSong(query) {
 }
 
 async function fetchSongAudioBuffer(videoUrl) {
+  const enc = encodeURIComponent(videoUrl);
   const endpoints = [
-    `https://api.chamindu.site/api/v1/youtube/download?url=${encodeURIComponent(videoUrl)}&quality=320kbps&format=mp3&api_key=${API_KEY}`,
-    `https://api.chamindu.site/api/v1/youtube/download?url=${encodeURIComponent(videoUrl)}&quality=128kbps&format=mp3&api_key=${API_KEY}`,
-    `https://api.chamindu.site/api/v1/youtube/mp3?url=${encodeURIComponent(videoUrl)}&quality=320kbps&api_key=${API_KEY}`
+    `https://api.chamindu.site/api/v1/youtube/mp3?url=${enc}&quality=320kbps&api_key=${API_KEY}`,
+    `https://api.chamindu.site/api/v1/youtube/mp3?url=${enc}&quality=128kbps&api_key=${API_KEY}`,
+    `https://api.chamindu.site/api/v1/youtube/download?url=${enc}&quality=320kbps&format=mp3&api_key=${API_KEY}`
   ];
 
   let dlUrl = null;
@@ -110,7 +111,10 @@ async function fetchSongAudioBuffer(videoUrl) {
 
   for (const ep of endpoints) {
     try {
-      const { data } = await axios.get(ep, { timeout: 30000 });
+      const { data } = await axios.get(ep, {
+        timeout: 30000,
+        headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' }
+      });
       dlUrl = extractUrl(data);
       if (dlUrl) {
         apiTitle = data?.data?.title || data?.result?.title || null;
@@ -126,14 +130,29 @@ async function fetchSongAudioBuffer(videoUrl) {
 
   const res = await axios.get(dlUrl, {
     responseType: 'arraybuffer',
-    timeout: 60000,
-    headers: { 'User-Agent': 'Mozilla/5.0' }
+    timeout: 90000,
+    maxRedirects: 5,
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36',
+      Accept: '*/*'
+    }
   });
+
+  const ctype = String(res.headers?.['content-type'] || '').toLowerCase();
+  if (ctype.includes('text/html')) {
+    throw new Error('Server returned an invalid HTML page instead of audio');
+  }
 
   const buf = Buffer.from(res.data);
   if (!buf || buf.length < 2048) {
     throw new Error('Downloaded audio file is empty');
   }
+
+  const head = buf.subarray(0, 32).toString('utf8').trim().toLowerCase();
+  if (head.startsWith('<!doctype') || head.startsWith('<html') || head.startsWith('{')) {
+    throw new Error('Invalid audio stream received');
+  }
+
   return { buf, apiTitle };
 }
 
@@ -151,7 +170,8 @@ async function convertAudio(buf, ext, args) {
     });
     const outBuf = await fs.readFile(out);
     return outBuf.length > 1024 ? outBuf : null;
-  } catch {
+  } catch (e) {
+    console.error('[song] ffmpeg error:', e?.message || e);
     return null;
   } finally {
     fs.unlink(inp).catch(() => {});
@@ -168,7 +188,8 @@ export default {
     try {
       if (!msg?.message || !msg?.key?.remoteJid || msg.key.remoteJid === 'status@broadcast') return;
       const m = unwrapAll(msg.message);
-      const choice = (m?.conversation || m?.extendedTextMessage?.text || '').trim();
+      const choice = (m?.conversation || m?.extendedTextMessage?.text || '')
+        .replace(/[\uFE0F\u20E3\s]/g, '');
       if (choice !== '1' && choice !== '2' && choice !== '3') return;
 
       const stanzaId = m?.extendedTextMessage?.contextInfo?.stanzaId;
@@ -184,46 +205,53 @@ export default {
         return;
       }
 
+      if (item.busy) return;
+      item.busy = true;
+
       const liveSock = getLiveSock(inst, sock);
       await liveSock.sendMessage(chatId, { react: { text: '⬇️', key: msg.key } }).catch(() => {});
 
-      const { buf, apiTitle } = await fetchSongAudioBuffer(item.url);
-      const title = apiTitle || item.title || 'HESHAN_OFC_SONG';
-      const safeTitle = title.replace(/[\\/:*?"<>|]/g, '').trim().slice(0, 70) || 'HESHAN_OFC_SONG';
+      try {
+        const { buf, apiTitle } = await fetchSongAudioBuffer(item.url);
+        const title = apiTitle || item.title || 'HESHAN_OFC_SONG';
+        const safeTitle = title.replace(/[\\/:*?"<>|]/g, '').trim().slice(0, 70) || 'HESHAN_OFC_SONG';
 
-      if (choice === '1') {
-        const mp3 = await convertAudio(buf, 'mp3', ['-c:a', 'libmp3lame', '-b:a', '128k', '-ar', '44100']);
-        await liveSock.sendMessage(
-          chatId,
-          { audio: mp3 || buf, mimetype: mp3 ? 'audio/mpeg' : 'audio/mp4', ptt: false },
-          { quoted: msg }
-        );
-      } else if (choice === '2') {
-        const mp3 = await convertAudio(buf, 'mp3', ['-c:a', 'libmp3lame', '-b:a', '192k', '-ar', '44100']);
-        await liveSock.sendMessage(
-          chatId,
-          {
-            document: mp3 || buf,
-            mimetype: mp3 ? 'audio/mpeg' : 'audio/mp4',
-            fileName: `${safeTitle}.${mp3 ? 'mp3' : 'm4a'}`,
-            caption: `🎵 *${title}*\n\n${FOOTER}`
-          },
-          { quoted: msg }
-        );
-      } else if (choice === '3') {
-        const opus = await convertAudio(buf, 'ogg', ['-c:a', 'libopus', '-b:a', '64k', '-ac', '1', '-ar', '48000']);
-        await liveSock.sendMessage(
-          chatId,
-          {
-            audio: opus || buf,
-            mimetype: opus ? 'audio/ogg; codecs=opus' : 'audio/mpeg',
-            ptt: true
-          },
-          { quoted: msg }
-        );
+        if (choice === '1') {
+          const mp3 = await convertAudio(buf, 'mp3', ['-c:a', 'libmp3lame', '-b:a', '128k', '-ar', '44100']);
+          await liveSock.sendMessage(
+            chatId,
+            { audio: mp3 || buf, mimetype: mp3 ? 'audio/mpeg' : 'audio/mp4', ptt: false },
+            { quoted: msg }
+          );
+        } else if (choice === '2') {
+          const mp3 = await convertAudio(buf, 'mp3', ['-c:a', 'libmp3lame', '-b:a', '192k', '-ar', '44100']);
+          await liveSock.sendMessage(
+            chatId,
+            {
+              document: mp3 || buf,
+              mimetype: mp3 ? 'audio/mpeg' : 'audio/mp4',
+              fileName: `${safeTitle}.${mp3 ? 'mp3' : 'm4a'}`,
+              caption: `🎵 *${title}*\n\n${FOOTER}`
+            },
+            { quoted: msg }
+          );
+        } else if (choice === '3') {
+          const opus = await convertAudio(buf, 'ogg', ['-c:a', 'libopus', '-b:a', '64k', '-ac', '1', '-ar', '48000']);
+          await liveSock.sendMessage(
+            chatId,
+            {
+              audio: opus || buf,
+              mimetype: opus ? 'audio/ogg; codecs=opus' : 'audio/mpeg',
+              ptt: true
+            },
+            { quoted: msg }
+          );
+        }
+
+        await liveSock.sendMessage(chatId, { react: { text: '✅', key: msg.key } }).catch(() => {});
+      } finally {
+        item.busy = false;
       }
-
-      await liveSock.sendMessage(chatId, { react: { text: '✅', key: msg.key } }).catch(() => {});
     } catch (err) {
       console.error('[song-reply]', err?.message || err);
       const liveSock = getLiveSock(inst, sock);
