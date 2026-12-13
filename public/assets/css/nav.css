@@ -1,0 +1,14 @@
+/* Shared site header (index + commands) */
+.nav{position:sticky;top:0;z-index:20;backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);background:rgba(5,5,7,.75);border-bottom:1px solid var(--bd)}
+.nav-in{max-width:940px;margin:0 auto;padding:13px 18px;display:flex;align-items:center;justify-content:space-between;gap:10px}
+.brand{display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--tx)}
+.logo{width:36px;height:36px;border-radius:11px;background:linear-gradient(135deg,var(--pri),#881337);display:grid;place-items:center;box-shadow:0 0 22px rgba(225,29,72,.45);flex-shrink:0}
+.logo svg{width:20px;height:20px;fill:none;stroke:#fff;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.brand-t{font-weight:700;font-size:15px;letter-spacing:-.3px}
+.brand-s{font-size:11px;color:var(--mut)}
+.nav-r{display:flex;align-items:center;gap:8px}
+.pill{display:inline-flex;align-items:center;gap:7px;padding:6px 11px;border-radius:999px;background:rgba(16,185,129,.08);border:1px solid rgba(16,185,129,.35);font-size:12px;font-weight:600;color:#d1fae5}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 10px var(--ok)}
+.navlink{color:var(--mut);text-decoration:none;font-size:12.5px;font-weight:600;padding:7px 10px;border-radius:9px;transition:color .18s,background .18s}
+.navlink:hover,.navlink.on{color:var(--tx);background:var(--surface2)}
+@media(max-width:520px){.brand-s,.pill span:last-child{display:none}}
