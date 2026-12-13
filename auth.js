@@ -39,20 +39,24 @@ export async function useMongoAuthState(sessionId) {
   const sid = String(sessionId || 'bot_default').trim();
   const credsDoc = await AuthModel.findOne({ sessionId: sid, key: 'creds' }).lean();
   const creds = credsDoc ? deserialize(credsDoc.data) : initAuthCreds();
-  const keyCache = new Map();
 
-  const readData = async (key) => {
-    const k = String(key);
-    if (keyCache.has(k)) return keyCache.get(k);
-    const doc = await AuthModel.findOne({ sessionId: sid, key: k }).lean();
-    const val = doc ? deserialize(doc.data) : null;
-    if (val !== null) keyCache.set(k, val);
-    return val;
+  // Bounded in-memory cache: avoids a DB round-trip for hot signal keys
+  const MAX_CACHE = 4000;
+  const keyCache = new Map();
+  const remember = (k, v) => {
+    if (keyCache.size >= MAX_CACHE) {
+      let n = MAX_CACHE / 2;
+      for (const old of keyCache.keys()) {
+        keyCache.delete(old);
+        if (--n <= 0) break;
+      }
+    }
+    keyCache.set(k, v);
   };
 
   const writeData = async (key, val) => {
     const k = String(key);
-    keyCache.set(k, val);
+    remember(k, val);
     await AuthModel.updateOne(
       { sessionId: sid, key: k },
       { $set: { sessionId: sid, key: k, data: serialize(val) } },
@@ -60,40 +64,63 @@ export async function useMongoAuthState(sessionId) {
     );
   };
 
-  const removeData = async (key) => {
-    const k = String(key);
-    keyCache.delete(k);
-    await AuthModel.deleteOne({ sessionId: sid, key: k });
-  };
-
   return {
     state: {
       creds,
       keys: {
+        // ONE query for all missing keys (was: one query per key)
         get: async (type, ids) => {
           const out = {};
-          await Promise.all(
-            (ids || []).map(async (id) => {
-              const raw = await readData(`${type}-${id}`);
-              out[id] =
-                type === 'app-state-sync-key' && raw
-                  ? proto.Message.AppStateSyncKeyData.fromObject(raw)
-                  : raw || null;
-            })
-          );
+          const missing = [];
+          for (const id of ids || []) {
+            const k = `${type}-${id}`;
+            if (keyCache.has(k)) out[id] = keyCache.get(k);
+            else missing.push(id);
+          }
+          if (missing.length) {
+            const docs = await AuthModel.find({
+              sessionId: sid,
+              key: { $in: missing.map((id) => `${type}-${id}`) }
+            }).lean();
+            const found = new Map(docs.map((d) => [d.key, d.data]));
+            for (const id of missing) {
+              const k = `${type}-${id}`;
+              const raw = found.has(k) ? deserialize(found.get(k)) : null;
+              if (raw !== null) remember(k, raw);
+              out[id] = raw;
+            }
+          }
+          for (const id of ids || []) {
+            if (type === 'app-state-sync-key' && out[id]) {
+              out[id] = proto.Message.AppStateSyncKeyData.fromObject(out[id]);
+            }
+          }
           return out;
         },
+        // ONE bulkWrite for every key change (was: one write per key)
         set: async (data) => {
-          const tasks = [];
+          const ops = [];
           for (const category of Object.keys(data || {})) {
             const entries = data[category] || {};
             for (const id of Object.keys(entries)) {
               const val = entries[id];
               const k = `${category}-${id}`;
-              tasks.push(val ? writeData(k, val) : removeData(k));
+              if (val) {
+                remember(k, val);
+                ops.push({
+                  updateOne: {
+                    filter: { sessionId: sid, key: k },
+                    update: { $set: { sessionId: sid, key: k, data: serialize(val) } },
+                    upsert: true
+                  }
+                });
+              } else {
+                keyCache.delete(k);
+                ops.push({ deleteOne: { filter: { sessionId: sid, key: k } } });
+              }
             }
           }
-          await Promise.all(tasks);
+          if (ops.length) await AuthModel.bulkWrite(ops, { ordered: false });
         }
       }
     },
@@ -103,16 +130,19 @@ export async function useMongoAuthState(sessionId) {
       await AuthModel.deleteMany({ sessionId: sid });
       await SettingModel.updateOne(
         { sessionId: sid },
-        {
-          $set: {
-            linkedNumber: '',
-            linkedAt: null,
-            webPassword: genPass()
-          }
-        }
+        { $set: { linkedNumber: '', linkedAt: null, webPassword: genPass() } }
       );
     }
   };
+}
+
+/** Remove every trace of a never-linked pairing session (memory/DB hygiene). */
+export async function deleteSession(sessionId) {
+  const sid = String(sessionId || '').trim();
+  if (!sid) return;
+  const rec = await SettingModel.findOne({ sessionId: sid }).lean();
+  if (rec?.linkedNumber) return; // safety: never delete a linked session
+  await Promise.all([AuthModel.deleteMany({ sessionId: sid }), SettingModel.deleteOne({ sessionId: sid })]);
 }
 
 export async function markSessionLinked(sessionId, botNumber = '') {
