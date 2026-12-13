@@ -1,0 +1,10 @@
+{
+  "name": "HESHAN OFC — Cloud Bot Platform",
+  "short_name": "HESHAN OFC",
+  "description": "Private multi-device WhatsApp bot hosting",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#050507",
+  "theme_color": "#e11d48",
+  "icons": [{ "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}
