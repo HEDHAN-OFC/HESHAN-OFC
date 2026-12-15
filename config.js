@@ -8,7 +8,7 @@ export default {
     'mongodb+srv://liyanagekumudu456_db_user:rWVkL37RymhluUJp@cluster0.4umy1ld.mongodb.net/wabot?retryWrites=true&w=majority',
 
   PORT: int(env.PORT, 3000),
-  WEB_URL: env.WEB_URL || 'https://hesh-ofc-ue1g.onrender.com',
+  WEB_URL: env.WEB_URL || 'heshanofc.site',
   SESSION_ID: env.SESSION_ID || 'heshan-ofc-main',
 
   // Leave empty and link from the web page (avoids WhatsApp rate-overlimit)
