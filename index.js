@@ -31,7 +31,6 @@ import NodeCache from 'node-cache';
 import { createRegistry } from './lib/registry.js';
 import { getText, unwrapMessage, jidNum } from './lib/utils.js';
 
-// Optional gzip (graceful if the package is not installed yet)
 let compression = null;
 try {
   compression = (await import('compression')).default;
@@ -47,9 +46,8 @@ const registry = createRegistry(path.join(__dirname, 'commands'));
 const commands = registry.commands;
 const instances = new Map();
 let cachedVersion = null;
-const seen = new NodeCache({ stdTTL: 120, checkperiod: 60, useClones: false }); // duplicate-message guard
+const seen = new NodeCache({ stdTTL: 120, checkperiod: 60, useClones: false });
 
-// Preload logo buffer once at startup
 function loadLogoBuffer() {
   const candidates = [
     path.join(__dirname, 'public', 'assets', 'img', 'logo.jpg'),
@@ -67,7 +65,6 @@ function loadLogoBuffer() {
 }
 const logoBuffer = loadLogoBuffer();
 
-// ---------- commands / plugin schemas (see lib/registry.js) ----------
 async function loadCommands() {
   const r = await registry.load();
   console.log(`✅ Commands loaded: ${r.commands} (files: ${r.files}${r.errors ? `, errors: ${r.errors}` : ''})`);
@@ -93,7 +90,6 @@ function getStats() {
   };
 }
 
-// ---------- Multi-Instance Manager ----------
 function createInstance(sid, opts = {}) {
   const cleanId = String(sid || '').trim();
   if (!cleanId) throw new Error('Invalid session ID');
@@ -148,7 +144,6 @@ async function handleForInst(inst, m) {
   try {
     if (!m?.message || inst.destroyed) return;
 
-    // Drop duplicates (WhatsApp can redeliver the same message)
     const mid = m.key?.id;
     if (mid) {
       const dk = `${inst.sessionId}:${mid}`;
@@ -156,15 +151,13 @@ async function handleForInst(inst, m) {
       seen.set(dk, 1);
     }
     inst.lastActive = Date.now();
-    const { hooks } = registry; // pre-indexed hook lists: no per-message scanning
+    const { hooks } = registry;
 
-    // 1) Status Broadcast Hook (Auto Status Seen / React)
     if (m.key?.remoteJid === 'status@broadcast') {
       for (const cmd of hooks.onStatus) fire(() => cmd.onStatus(inst.sock, m, inst));
       return;
     }
 
-    // 2) Raw Message Hook (Anti-Delete, Anti-View-Once, Reply Selectors, etc.)
     for (const cmd of hooks.onRawMessage) fire(() => cmd.onRawMessage(inst.sock, m, inst));
 
     const msg = unwrapMessage(m.message);
@@ -172,7 +165,6 @@ async function handleForInst(inst, m) {
     const text = getText(msg).trim();
     if (!text) return;
 
-    // 3) Non-prefix Message Hook (Status Save keywords, Anti-Link, etc.)
     for (const cmd of hooks.onMessage) fire(() => cmd.onMessage(inst.sock, m, inst, text));
 
     const prefix = inst.settings.prefix || '.';
@@ -185,7 +177,6 @@ async function handleForInst(inst, m) {
     const from = m.key.remoteJid;
     const isGroup = from.endsWith('@g.us');
 
-    // Only check the actual sender (participant in groups, remoteJid in DM)
     const rawSenders = isGroup
       ? [m.key.participant, m.key.participantAlt]
       : [m.key.remoteJid, m.key.remoteJidAlt];
@@ -211,7 +202,6 @@ async function handleForInst(inst, m) {
     if (!cmd) return;
     if (cmd.owner && !isOwner) return;
 
-    // Per-user cooldown (owner exempt) — protects the bot from spam floods
     if (!isOwner && config.COOLDOWN_MS > 0) {
       const key = senderNum || sender;
       const now = Date.now();
@@ -290,11 +280,10 @@ async function startBotFor(inst, delayMs = 0) {
         inst.groupCache.set(jid, meta);
         return meta;
       } catch {
-        return undefined; // Baileys falls back to its own fetch
+        return undefined;
       }
     };
 
-    // creds.update fires in bursts: write once per second instead of every time
     let credsTimer = null;
     const saveCredsSoon = () => {
       clearTimeout(credsTimer);
@@ -316,9 +305,8 @@ async function startBotFor(inst, delayMs = 0) {
       markOnlineOnConnect: false,
       syncFullHistory: false,
       generateHighQualityLinkPreview: false,
-      // ---- speed / stability ----
       msgRetryCounterCache: inst.retryCache,
-      cachedGroupMetadata: getGroupMeta, // group sends skip a metadata round-trip
+      cachedGroupMetadata: getGroupMeta,
       keepAliveIntervalMs: 25000,
       connectTimeoutMs: 60000,
       defaultQueryTimeoutMs: 60000,
@@ -515,7 +503,6 @@ async function resetSessionForInst(inst) {
   startBotFor(inst, 400);
 }
 
-// ---------- Web panel (Privacy-Hardened + Dynamic Plugin Settings) ----------
 function startWeb() {
   const app = express();
   app.disable('x-powered-by');
@@ -582,7 +569,6 @@ function startWeb() {
     res.json({ ok: true, uptime: Math.floor(process.uptime()), ...getStats() });
   });
 
-  // Public, owner-only commands hidden — feeds /commands page
   app.get('/api/commands', (req, res) => {
     res.set('Cache-Control', 'public, max-age=60');
     res.json({
@@ -750,56 +736,6 @@ function startWeb() {
     });
   });
 
-  app.get('/api/channels', auth, async (req, res) => {
-    try {
-      const targetSid = req.authSessionId;
-      const inst = instances.get(targetSid) || (await initInstance(targetSid, { keep: true }));
-      const sock = inst.sock;
-      if (!sock || inst.connState !== 'connected') {
-        return res.status(400).json({ error: 'Bot is not connected right now.' });
-      }
-
-      const found = new Map();
-
-      // 1) Fetch subscribed / owned newsletters if supported by Baileys build
-      if (typeof sock.newsletterFetchAllParticipating === 'function') {
-        try {
-          const list = await sock.newsletterFetchAllParticipating();
-          const items = Array.isArray(list) ? list : Object.values(list || {});
-          for (const ch of items) {
-            const jid = ch?.id || ch?.jid;
-            if (jid && String(jid).endsWith('@newsletter')) {
-              found.set(jid, {
-                jid,
-                name: ch?.name || ch?.thread_metadata?.name?.text || jid.split('@')[0]
-              });
-            }
-          }
-        } catch {}
-      }
-
-      // 2) Also check sock.store / chats cache for any @newsletter JIDs
-      const chats = sock.store?.chats?.all ? sock.store.chats.all() : Object.values(sock.store?.chats || {});
-      for (const c of chats || []) {
-        const jid = c?.id;
-        if (jid && String(jid).endsWith('@newsletter') && !found.has(jid)) {
-          found.set(jid, { jid, name: c?.name || c?.subject || jid.split('@')[0] });
-        }
-      }
-
-      // 3) Include already saved channels
-      for (const s of inst.settings.cttChannels || []) {
-        if (s?.jid && !found.has(s.jid)) {
-          found.set(s.jid, { jid: s.jid, name: s.name || s.jid.split('@')[0] });
-        }
-      }
-
-      res.json({ channels: [...found.values()] });
-    } catch (e) {
-      res.status(500).json({ error: e?.message || 'Failed to load channels' });
-    }
-  });
-
   app.post('/api/settings', auth, async (req, res) => {
     const targetSid = req.authSessionId;
     const inst = instances.get(targetSid) || (await initInstance(targetSid, { keep: true }));
@@ -824,27 +760,6 @@ function startWeb() {
           enabled: item?.enabled !== false
         }))
         .filter((x) => x.number && /^\d{2}:\d{2}$/.test(x.time) && x.message);
-    }
-
-    // Channel TikTok Forwarder (.ctt) channels
-    if (Array.isArray(b.cttChannels)) {
-      next.cttChannels = b.cttChannels
-        .slice(0, 30)
-        .map((ch, idx) => {
-          const rawJid = String(ch?.jid || '').trim();
-          const digits = rawJid.replace(/\D/g, '');
-          const jid = rawJid.endsWith('@newsletter')
-            ? rawJid
-            : digits
-              ? `${digits}@newsletter`
-              : '';
-          return {
-            id: String(ch?.id || `ch_${Date.now()}_${idx}`),
-            name: String(ch?.name || `Channel ${idx + 1}`).trim().slice(0, 50),
-            jid
-          };
-        })
-        .filter((x) => x.jid.endsWith('@newsletter'));
     }
 
     for (const s of getPluginSchemas()) {
@@ -908,7 +823,6 @@ function startWeb() {
     res.json({ ok: true, message: 'New password sent to your WhatsApp.' });
   });
 
-  // 404 (pages get the styled page, API gets JSON)
   app.use((req, res) => {
     if (req.path.startsWith('/api/')) return res.status(404).json({ error: 'Not found' });
     res.status(404).sendFile(path.join(__dirname, 'public', '404.html'));
@@ -923,7 +837,6 @@ function startWeb() {
   });
 }
 
-// ---------- housekeeping ----------
 async function destroyInstance(inst, { wipe = false } = {}) {
   inst.destroyed = true;
   try {
@@ -967,7 +880,6 @@ async function shutdown(signal) {
 }
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => shutdown(sig));
 
-// ---------- boot ----------
 (async () => {
   if (!config.MONGODB_URI) {
     console.error('❌ MONGODB_URI is not set. Add it to your environment (see .env.example).');
