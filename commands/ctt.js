@@ -42,6 +42,11 @@ function normalizeChannelJid(raw) {
   return digits ? `${digits}@newsletter` : '';
 }
 
+function extractInviteCode(text) {
+  const m = String(text || '').match(/whatsapp\.com\/channel\/([A-Za-z0-9_-]+)/i);
+  return m ? m[1] : '';
+}
+
 function getChannels(inst) {
   const list = Array.isArray(inst?.settings?.cttChannels) ? inst.settings.cttChannels : [];
   return list
@@ -51,6 +56,50 @@ function getChannels(inst) {
       jid: normalizeChannelJid(c?.jid)
     }))
     .filter((c) => c.jid.endsWith('@newsletter'));
+}
+
+// Search / resolve WhatsApp Channel from invite link or JID via Baileys
+async function searchChannelFromInput(sock, input) {
+  const raw = String(input || '').trim();
+  const inviteCode = extractInviteCode(raw);
+
+  if (inviteCode) {
+    if (typeof sock.newsletterMetadata !== 'function') {
+      throw new Error('This Baileys version does not support newsletterMetadata.');
+    }
+    const meta = await sock.newsletterMetadata('invite', inviteCode);
+    const jid = normalizeChannelJid(meta?.id || meta?.jid);
+    const name =
+      meta?.name ||
+      meta?.thread_metadata?.name?.text ||
+      meta?.subject ||
+      'WhatsApp Channel';
+    const subscribers =
+      meta?.subscribers ??
+      meta?.thread_metadata?.subscribers_count ??
+      null;
+
+    if (!jid) throw new Error('Channel not found for this invite link.');
+    return { jid, name: String(name).trim(), subscribers, inviteCode };
+  }
+
+  // Direct JID search
+  const jidMatch = raw.match(/(\d{10,25}@newsletter)/i) || raw.match(/^(\d{10,25})$/);
+  if (jidMatch) {
+    const jid = normalizeChannelJid(jidMatch[1]);
+    let name = '';
+    let subscribers = null;
+    if (typeof sock.newsletterMetadata === 'function') {
+      try {
+        const meta = await sock.newsletterMetadata('jid', jid);
+        name = meta?.name || meta?.thread_metadata?.name?.text || '';
+        subscribers = meta?.subscribers ?? meta?.thread_metadata?.subscribers_count ?? null;
+      } catch {}
+    }
+    return { jid, name: String(name || '').trim(), subscribers, inviteCode: '' };
+  }
+
+  return null;
 }
 
 async function resolveTikTokUrl(url) {
@@ -125,7 +174,6 @@ async function fetchTikTokData(rawUrl) {
   const resolvedUrl = await resolveTikTokUrl(rawUrl);
   const enc = encodeURIComponent(resolvedUrl);
 
-  // Exact primary API endpoint provided by user + fallback
   const endpoints = [
     `https://api.chamindu.site/api/v1/tiktok?url=${enc}&api_key=${API_KEY}`,
     `https://www.tikwm.com/api/?url=${enc}&hd=1`
@@ -175,55 +223,48 @@ async function downloadVideoBuffer(videoUrl) {
   return buf;
 }
 
+// Reliable Channel Video Sender (Verifies admin/follow + sends clean caption only)
 async function forwardTikTokToChannel(sock, ttData, channel) {
+  const jid = normalizeChannelJid(channel.jid);
+  if (!jid) throw new Error('Invalid Channel JID');
+
+  // Check channel metadata & role if available
+  if (typeof sock.newsletterMetadata === 'function') {
+    try {
+      const meta = await sock.newsletterMetadata('jid', jid);
+      const role = String(meta?.viewer_metadata?.role || meta?.role || '').toUpperCase();
+      if (role && role !== 'OWNER' && role !== 'ADMIN') {
+        throw new Error(`Bot number is not an Admin/Owner of "${channel.name}" (Role: ${role}).`);
+      }
+    } catch (e) {
+      if (e?.message?.includes('not an Admin')) throw e;
+    }
+  }
+
+  // Ensure newsletter subscription state is active
+  if (typeof sock.newsletterFollow === 'function') {
+    await sock.newsletterFollow(jid).catch(() => {});
+  }
+
   const videoBuf = await downloadVideoBuffer(ttData.videoUrl);
-  // Forward ONLY the original TikTok caption (no bot watermark/footer)
-  const payload = ttData.caption
-    ? { video: videoBuf, caption: ttData.caption, mimetype: 'video/mp4' }
-    : { video: videoBuf, mimetype: 'video/mp4' };
+  const cleanCaption = String(ttData.caption || '').trim();
 
-  await sock.sendMessage(channel.jid, payload);
-}
+  const payload = cleanCaption
+    ? { video: videoBuf, caption: cleanCaption, mimetype: 'video/mp4', ptv: false }
+    : { video: videoBuf, mimetype: 'video/mp4', ptv: false };
 
-// Helper: Extract Channel JID from a quoted forwarded channel message or text
-function extractQuotedChannelInfo(msg) {
-  const unwrapped = unwrapAll(msg.message);
-  const ctxInfo =
-    unwrapped?.extendedTextMessage?.contextInfo ||
-    unwrapped?.imageMessage?.contextInfo ||
-    unwrapped?.videoMessage?.contextInfo ||
-    unwrapped?.audioMessage?.contextInfo ||
-    unwrapped?.documentMessage?.contextInfo;
-
-  const fwInfo = ctxInfo?.forwardedNewsletterMessageInfo;
-  if (fwInfo?.newsletterJid) {
-    return {
-      jid: normalizeChannelJid(fwInfo.newsletterJid),
-      name: String(fwInfo.newsletterName || '').trim()
-    };
+  const sent = await sock.sendMessage(jid, payload);
+  if (!sent?.key?.id) {
+    throw new Error('Channel server did not confirm video delivery. Make sure the bot number is an Admin of the channel.');
   }
-
-  const quoted = unwrapAll(ctxInfo?.quotedMessage);
-  const qText =
-    quoted?.conversation ||
-    quoted?.extendedTextMessage?.text ||
-    quoted?.imageMessage?.caption ||
-    quoted?.videoMessage?.caption ||
-    '';
-
-  const jidMatch = qText.match(/(\d{10,25}@newsletter)/i);
-  if (jidMatch) {
-    return { jid: normalizeChannelJid(jidMatch[1]), name: '' };
-  }
-
-  return null;
+  return sent;
 }
 
 export default {
   name: 'ctt',
   alias: ['channeltt', 'ttchannel', 'addch', 'addchannel', 'listch', 'delch'],
   owner: true,
-  desc: 'Forward TikTok videos with clean captions to saved WhatsApp Channels',
+  desc: 'Search & add WhatsApp Channels via link and forward TikTok videos with clean captions',
 
   onRawMessage: async (sock, msg, inst) => {
     try {
@@ -249,31 +290,84 @@ export default {
         return;
       }
 
-      const targetChannel = session.channels[idx];
-      if (!targetChannel) return;
-
-      if (session.busy) return;
-      session.busy = true;
-
       const liveSock = getLiveSock(inst, sock);
-      await liveSock.sendMessage(chatId, { react: { text: '⏳', key: msg.key } }).catch(() => {});
 
-      try {
-        await forwardTikTokToChannel(liveSock, session.ttData, targetChannel);
-        await liveSock.sendMessage(chatId, { react: { text: '✅', key: msg.key } }).catch(() => {});
-        await liveSock.sendMessage(
-          chatId,
-          {
-            text:
-              `✅ *Forwarded to Channel!*\n\n` +
-              `📢 *Channel:* ${targetChannel.name}\n` +
-              `📝 *Caption:* ${session.ttData.caption || '_(No caption)_'}\n\n` +
-              `${FOOTER}`
-          },
-          { quoted: msg }
-        );
-      } finally {
-        session.busy = false;
+      // ── Case A: Reply "1" to confirm adding a searched channel ──
+      if (session.type === 'add_channel') {
+        if (idx !== 0) return;
+        if (session.busy) return;
+        session.busy = true;
+
+        try {
+          const current = getChannels(inst);
+          if (current.some((c) => c.jid === session.channel.jid)) {
+            await liveSock.sendMessage(
+              chatId,
+              { text: `⚠️ *${session.channel.name}* is already in your channel list!\n\n${FOOTER}` },
+              { quoted: msg }
+            );
+            pendingByCard.delete(cardKey);
+            return;
+          }
+
+          const updated = [
+            ...current,
+            {
+              id: `ch_${Date.now()}`,
+              name: session.channel.name.slice(0, 50),
+              jid: session.channel.jid
+            }
+          ];
+          inst.settings.cttChannels = updated;
+          await inst.save();
+          pendingByCard.delete(cardKey);
+
+          await liveSock.sendMessage(chatId, { react: { text: '✅', key: msg.key } }).catch(() => {});
+          await liveSock.sendMessage(
+            chatId,
+            {
+              text:
+                `✅ *Channel Added Successfully!*\n\n` +
+                `${numBadge(updated.length - 1)} - *${session.channel.name}*\n` +
+                `🆔 \`${session.channel.jid}\`\n\n` +
+                `Now send \`.ctt <tiktok link>\` to forward videos!\n\n` +
+                `${FOOTER}`
+            },
+            { quoted: msg }
+          );
+        } finally {
+          session.busy = false;
+        }
+        return;
+      }
+
+      // ── Case B: Reply "1, 2, 3..." to forward TikTok video to selected channel ──
+      if (session.type === 'forward_tt') {
+        const targetChannel = session.channels[idx];
+        if (!targetChannel) return;
+
+        if (session.busy) return;
+        session.busy = true;
+
+        await liveSock.sendMessage(chatId, { react: { text: '⏳', key: msg.key } }).catch(() => {});
+
+        try {
+          await forwardTikTokToChannel(liveSock, session.ttData, targetChannel);
+          await liveSock.sendMessage(chatId, { react: { text: '✅', key: msg.key } }).catch(() => {});
+          await liveSock.sendMessage(
+            chatId,
+            {
+              text:
+                `✅ *Forwarded to Channel!*\n\n` +
+                `📢 *Channel:* ${targetChannel.name}\n` +
+                `📝 *Caption:* ${session.ttData.caption || '_(No caption)_'}\n\n` +
+                `${FOOTER}`
+            },
+            { quoted: msg }
+          );
+        } finally {
+          session.busy = false;
+        }
       }
     } catch (err) {
       console.error('[ctt-reply]', err?.message || err);
@@ -282,7 +376,7 @@ export default {
       await liveSock
         .sendMessage(
           msg.key.remoteJid,
-          { text: `❌ *Channel Forward Failed:* ${err?.message || 'Error'}\n\n${FOOTER}` },
+          { text: `❌ *Failed:* ${err?.message || 'Error'}\n\n${FOOTER}` },
           { quoted: msg }
         )
         .catch(() => {});
@@ -292,81 +386,81 @@ export default {
   run: async (sock, msg, ctx) => {
     const liveSock = getLiveSock(ctx.inst, sock);
     const cmd = String(ctx.cmd || 'ctt').toLowerCase();
+    const rawText = ctx.text.trim();
 
-    // ── 1) .addch / .addchannel (Add Channel from WhatsApp) ──
-    if (cmd === 'addch' || cmd === 'addchannel') {
-      const current = getChannels(ctx.inst);
-      const quotedInfo = extractQuotedChannelInfo(msg);
-      const rawInput = ctx.text.trim();
+    // Check if user pasted a WhatsApp Channel link (in .addch OR .ctt)
+    const hasChannelLink = /whatsapp\.com\/channel\/[A-Za-z0-9_-]+/i.test(rawText);
 
-      let jid = '';
-      let name = '';
-
-      if (quotedInfo?.jid) {
-        jid = quotedInfo.jid;
-        name = rawInput || quotedInfo.name || `Channel ${current.length + 1}`;
-      } else if (rawInput) {
-        // Supports: ".addch 120363xxx@newsletter | රැප්" OR ".addch 120363xxx@newsletter රැප්"
-        const parts = rawInput.includes('|')
-          ? rawInput.split('|').map((s) => s.trim())
-          : rawInput.split(/\s+/);
-        jid = normalizeChannelJid(parts[0]);
-        name = (parts.slice(1).join(' ') || `Channel ${current.length + 1}`).trim();
-      }
-
-      if (!jid || !jid.endsWith('@newsletter')) {
+    // ── 1) .addch <channel link> [optional custom name] ──
+    if (cmd === 'addch' || cmd === 'addchannel' || (cmd === 'ctt' && hasChannelLink)) {
+      if (!rawText) {
         return liveSock.sendMessage(
           ctx.from,
           {
             text:
-              `📢 *HOW TO ADD A CHANNEL*\n\n` +
-              `1️⃣ *Easy Way:* Forward any post from your WhatsApp Channel to this chat, reply to it and type:\n` +
-              `\`${ctx.prefix}addch රැප්\`\n\n` +
-              `2️⃣ *Manual Way:*\n` +
-              `\`${ctx.prefix}addch 120363xxxxxxx@newsletter | රැප්\`\n\n` +
+              `📢 *SEARCH & ADD WHATSAPP CHANNEL*\n\n` +
+              `Send your WhatsApp Channel invite link:\n` +
+              `\`${ctx.prefix}addch https://whatsapp.com/channel/0029VaXXXXXX\`\n\n` +
+              `_(Optional custom name: \`${ctx.prefix}addch <link> | රැප්\`)_\n\n` +
               `${FOOTER}`
           },
           { quoted: msg }
         );
       }
 
-      if (current.some((c) => c.jid === jid)) {
-        return ctx.reply(`⚠️ This channel (\`${jid}\`) is already saved!`);
+      await liveSock.sendMessage(ctx.from, { react: { text: '🔍', key: msg.key } }).catch(() => {});
+
+      try {
+        const [linkPart, customNamePart] = rawText.includes('|')
+          ? rawText.split('|').map((s) => s.trim())
+          : [rawText, ''];
+
+        const found = await searchChannelFromInput(liveSock, linkPart);
+        if (!found || !found.jid) {
+          await liveSock.sendMessage(ctx.from, { react: { text: '❌', key: msg.key } }).catch(() => {});
+          return ctx.reply(`❌ Could not find a valid WhatsApp Channel from that link.`);
+        }
+
+        const finalName = (customNamePart || found.name || `Channel ${getChannels(ctx.inst).length + 1}`).trim();
+        const subsLine = found.subscribers !== null ? `\n👥 *Followers:* ${found.subscribers}` : '';
+
+        const cardText =
+          `╭━━━〔 🔍 *CHANNEL FOUND* 〕━━━╮\n` +
+          `┃\n` +
+          `┃ 📢 *Name:* ${finalName}\n` +
+          `┃ 🆔 *JID:* \`${found.jid}\`${subsLine ? `\n┃ 👥 *Followers:* ${found.subscribers}` : ''}\n` +
+          `┃\n` +
+          `╰━━━━━━━━━━━━━━━━━━━━━━╯\n\n` +
+          `1️⃣ - *Select & Add Channel*\n\n` +
+          `_Reply *1* to save this channel._\n\n` +
+          `${FOOTER}`;
+
+        const sentCard = await liveSock.sendMessage(ctx.from, { text: cardText }, { quoted: msg });
+        await liveSock.sendMessage(ctx.from, { react: { text: '✅', key: msg.key } }).catch(() => {});
+
+        const cardId = sentCard?.key?.id;
+        if (cardId) {
+          pendingByCard.set(`${getBotKey(liveSock, ctx.inst)}:${ctx.from}:${cardId}`, {
+            type: 'add_channel',
+            channel: { jid: found.jid, name: finalName },
+            at: Date.now()
+          });
+          if (pendingByCard.size > MAX_SESSIONS) {
+            pendingByCard.delete(pendingByCard.keys().next().value);
+          }
+        }
+        return;
+      } catch (err) {
+        await liveSock.sendMessage(ctx.from, { react: { text: '❌', key: msg.key } }).catch(() => {});
+        return ctx.reply(`❌ *Channel Search Error:* ${err?.message || 'Unable to fetch channel info'}`);
       }
-
-      // Try fetching live newsletter metadata for exact channel name if user didn't give one
-      if (!rawInput && typeof liveSock.newsletterMetadata === 'function') {
-        try {
-          const meta = await liveSock.newsletterMetadata('jid', jid);
-          if (meta?.name) name = meta.name;
-        } catch {}
-      }
-
-      const updated = [
-        ...current,
-        { id: `ch_${Date.now()}`, name: name.slice(0, 50), jid }
-      ];
-      ctx.inst.settings.cttChannels = updated;
-      await ctx.save();
-
-      return liveSock.sendMessage(
-        ctx.from,
-        {
-          text:
-            `✅ *Channel Added Successfully!*\n\n` +
-            `${numBadge(updated.length - 1)} - *${name}*\n` +
-            `🆔 \`${jid}\`\n\n` +
-            `${FOOTER}`
-        },
-        { quoted: msg }
-      );
     }
 
-    // ── 2) .listch (View Saved Channels) ──
+    // ── 2) .listch ──
     if (cmd === 'listch') {
       const channels = getChannels(ctx.inst);
       if (!channels.length) {
-        return ctx.reply(`📢 No channels saved yet. Use \`${ctx.prefix}addch\` or the Web Panel.`);
+        return ctx.reply(`📢 No channels saved yet. Send \`${ctx.prefix}addch <channel link>\` to add one.`);
       }
       const lines = channels.map((c, i) => `${numBadge(i)} - *${c.name}*\n    └ \`${c.jid}\``).join('\n');
       return liveSock.sendMessage(
@@ -376,7 +470,7 @@ export default {
       );
     }
 
-    // ── 3) .delch <number> (Delete Saved Channel) ──
+    // ── 3) .delch <number> ──
     if (cmd === 'delch') {
       const channels = getChannels(ctx.inst);
       const idx = parseInt(ctx.args[0], 10) - 1;
@@ -390,15 +484,16 @@ export default {
       return ctx.reply(`🗑️ Deleted channel: *${removed.name}*`);
     }
 
-    // ── 4) .ctt <tiktok link> (Forward TikTok to Selected Channel) ──
+    // ── 4) .ctt <tiktok link> ──
     const channels = getChannels(ctx.inst);
     if (!channels.length) {
       return liveSock.sendMessage(
         ctx.from,
         {
           text:
-            `📢 *No Channels Configured!*\n\n` +
-            `Add a channel first using \`${ctx.prefix}addch\` or from the Web Settings Panel.\n\n` +
+            `📢 *No Channels Saved!*\n\n` +
+            `First add your channel using its link:\n` +
+            `\`${ctx.prefix}addch https://whatsapp.com/channel/0029VaXXXXXX\`\n\n` +
             `${FOOTER}`
         },
         { quoted: msg }
@@ -439,9 +534,10 @@ export default {
         {
           text:
             `🎵 *CHANNEL TIKTOK FORWARDER*\n\n` +
-            `• *Select Channel:* \`${ctx.prefix}ctt <tiktok link>\`\n` +
-            `• *Direct Forward:* \`${ctx.prefix}ctt 1 <tiktok link>\`\n` +
-            `• *Add Channel:* \`${ctx.prefix}addch\`\n\n` +
+            `• *Forward Video:* \`${ctx.prefix}ctt <tiktok link>\`\n` +
+            `• *Add Channel:* \`${ctx.prefix}addch <channel link>\`\n` +
+            `• *Saved Channels:* \`${ctx.prefix}listch\`\n` +
+            `• *Delete Channel:* \`${ctx.prefix}delch 1\`\n\n` +
             `${FOOTER}`
         },
         { quoted: msg }
@@ -474,7 +570,6 @@ export default {
         );
       }
 
-      // Format exactly as requested: 1️⃣ - රැප් / 2️⃣ - tiktok
       const listLines = channels.map((ch, i) => `${numBadge(i)} - ${ch.name}`).join('\n');
       const cardText =
         `📢 *SELECT CHANNEL TO FORWARD*\n\n` +
@@ -504,6 +599,7 @@ export default {
       const cardId = sentCard?.key?.id;
       if (cardId) {
         pendingByCard.set(`${getBotKey(liveSock, ctx.inst)}:${ctx.from}:${cardId}`, {
+          type: 'forward_tt',
           ttData,
           channels,
           at: Date.now()
