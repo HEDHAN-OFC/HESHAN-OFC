@@ -750,6 +750,56 @@ function startWeb() {
     });
   });
 
+  app.get('/api/channels', auth, async (req, res) => {
+    try {
+      const targetSid = req.authSessionId;
+      const inst = instances.get(targetSid) || (await initInstance(targetSid, { keep: true }));
+      const sock = inst.sock;
+      if (!sock || inst.connState !== 'connected') {
+        return res.status(400).json({ error: 'Bot is not connected right now.' });
+      }
+
+      const found = new Map();
+
+      // 1) Fetch subscribed / owned newsletters if supported by Baileys build
+      if (typeof sock.newsletterFetchAllParticipating === 'function') {
+        try {
+          const list = await sock.newsletterFetchAllParticipating();
+          const items = Array.isArray(list) ? list : Object.values(list || {});
+          for (const ch of items) {
+            const jid = ch?.id || ch?.jid;
+            if (jid && String(jid).endsWith('@newsletter')) {
+              found.set(jid, {
+                jid,
+                name: ch?.name || ch?.thread_metadata?.name?.text || jid.split('@')[0]
+              });
+            }
+          }
+        } catch {}
+      }
+
+      // 2) Also check sock.store / chats cache for any @newsletter JIDs
+      const chats = sock.store?.chats?.all ? sock.store.chats.all() : Object.values(sock.store?.chats || {});
+      for (const c of chats || []) {
+        const jid = c?.id;
+        if (jid && String(jid).endsWith('@newsletter') && !found.has(jid)) {
+          found.set(jid, { jid, name: c?.name || c?.subject || jid.split('@')[0] });
+        }
+      }
+
+      // 3) Include already saved channels
+      for (const s of inst.settings.cttChannels || []) {
+        if (s?.jid && !found.has(s.jid)) {
+          found.set(s.jid, { jid: s.jid, name: s.name || s.jid.split('@')[0] });
+        }
+      }
+
+      res.json({ channels: [...found.values()] });
+    } catch (e) {
+      res.status(500).json({ error: e?.message || 'Failed to load channels' });
+    }
+  });
+
   app.post('/api/settings', auth, async (req, res) => {
     const targetSid = req.authSessionId;
     const inst = instances.get(targetSid) || (await initInstance(targetSid, { keep: true }));
