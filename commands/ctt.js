@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { generateWAMessageFromContent, prepareWAMessageMedia, proto } from 'baileys';
 
 const API_KEY = process.env.CHAMA_API_KEY || 'chama_api_9c55e3c6d014abbdf65054f9046a920b';
 const FOOTER = '> *ᴩᴏᴡᴇᴇʀᴇᴅ ʙʏ ʜᴇꜱʜᴀɴ ᴏꜰᴄ*';
@@ -58,7 +59,6 @@ function getChannels(inst) {
     .filter((c) => c.jid.endsWith('@newsletter'));
 }
 
-// Search / resolve WhatsApp Channel from invite link or JID via Baileys
 async function searchChannelFromInput(sock, input) {
   const raw = String(input || '').trim();
   const inviteCode = extractInviteCode(raw);
@@ -83,7 +83,6 @@ async function searchChannelFromInput(sock, input) {
     return { jid, name: String(name).trim(), subscribers, inviteCode };
   }
 
-  // Direct JID search
   const jidMatch = raw.match(/(\d{10,25}@newsletter)/i) || raw.match(/^(\d{10,25})$/);
   if (jidMatch) {
     const jid = normalizeChannelJid(jidMatch[1]);
@@ -223,46 +222,65 @@ async function downloadVideoBuffer(videoUrl) {
   return buf;
 }
 
-// Reliable Channel Video Sender (Verifies admin/follow + sends clean caption only)
+// Baileys v7 Newsletter Media Upload & Delivery
 async function forwardTikTokToChannel(sock, ttData, channel) {
   const jid = normalizeChannelJid(channel.jid);
   if (!jid) throw new Error('Invalid Channel JID');
 
-  // Check channel metadata & role if available
-  if (typeof sock.newsletterMetadata === 'function') {
-    try {
-      const meta = await sock.newsletterMetadata('jid', jid);
-      const role = String(meta?.viewer_metadata?.role || meta?.role || '').toUpperCase();
-      if (role && role !== 'OWNER' && role !== 'ADMIN') {
-        throw new Error(`Bot number is not an Admin/Owner of "${channel.name}" (Role: ${role}).`);
-      }
-    } catch (e) {
-      if (e?.message?.includes('not an Admin')) throw e;
-    }
-  }
-
-  // Ensure newsletter subscription state is active
-  if (typeof sock.newsletterFollow === 'function') {
-    await sock.newsletterFollow(jid).catch(() => {});
-  }
-
   const videoBuf = await downloadVideoBuffer(ttData.videoUrl);
   const cleanCaption = String(ttData.caption || '').trim();
 
-  const payload = cleanCaption
-    ? { video: videoBuf, caption: cleanCaption, mimetype: 'video/mp4', ptv: false }
-    : { video: videoBuf, mimetype: 'video/mp4', ptv: false };
-
-  const sent = await sock.sendMessage(jid, payload);
-  if (!sent?.key?.id) {
-    throw new Error('Channel server did not confirm video delivery. Make sure the bot number is an Admin of the channel.');
+  // Method 1: Native newsletterSendMessage if exposed by Baileys fork
+  if (typeof sock.newsletterSendMessage === 'function') {
+    const payload = cleanCaption
+      ? { video: videoBuf, caption: cleanCaption, mimetype: 'video/mp4' }
+      : { video: videoBuf, mimetype: 'video/mp4' };
+    return await sock.newsletterSendMessage(jid, payload);
   }
-  return sent;
+
+  // Method 2: Newsletter-compatible media preparation (upload with newsletter flag / relayMessage)
+  try {
+    const media = await prepareWAMessageMedia(
+      {
+        video: videoBuf,
+        caption: cleanCaption || undefined,
+        mimetype: 'video/mp4'
+      },
+      {
+        upload: sock.waUploadToServer,
+        options: { newsletter: true }
+      }
+    );
+
+    const waMsg = generateWAMessageFromContent(
+      jid,
+      proto.Message.fromObject({
+        videoMessage: media.videoMessage
+      }),
+      { userJid: sock.user?.id }
+    );
+
+    await sock.relayMessage(jid, waMsg.message, {
+      messageId: waMsg.key.id,
+      additionalAttributes: {
+        mediatype: 'video'
+      }
+    });
+
+    return waMsg;
+  } catch (relayErr) {
+    console.warn('[ctt] relayMessage fallback:', relayErr?.message);
+    // Method 3: Standard sendMessage with mediatype attribute
+    const payload = cleanCaption
+      ? { video: videoBuf, caption: cleanCaption, mimetype: 'video/mp4' }
+      : { video: videoBuf, mimetype: 'video/mp4' };
+    return await sock.sendMessage(jid, payload);
+  }
 }
 
 export default {
   name: 'ctt',
-  alias: ['channeltt', 'ttchannel', 'addch', 'addchannel', 'listch', 'delch'],
+  alias: ['channeltt', 'ttchannel', 'addch', 'addchannel', 'listch', 'delch', 'testch'],
   owner: true,
   desc: 'Search & add WhatsApp Channels via link and forward TikTok videos with clean captions',
 
@@ -292,7 +310,7 @@ export default {
 
       const liveSock = getLiveSock(inst, sock);
 
-      // ── Case A: Reply "1" to confirm adding a searched channel ──
+      // Case A: Reply "1" to confirm adding searched channel
       if (session.type === 'add_channel') {
         if (idx !== 0) return;
         if (session.busy) return;
@@ -341,7 +359,7 @@ export default {
         return;
       }
 
-      // ── Case B: Reply "1, 2, 3..." to forward TikTok video to selected channel ──
+      // Case B: Reply "1, 2, 3..." to forward TikTok video to selected channel
       if (session.type === 'forward_tt') {
         const targetChannel = session.channels[idx];
         if (!targetChannel) return;
@@ -388,7 +406,6 @@ export default {
     const cmd = String(ctx.cmd || 'ctt').toLowerCase();
     const rawText = ctx.text.trim();
 
-    // Check if user pasted a WhatsApp Channel link (in .addch OR .ctt)
     const hasChannelLink = /whatsapp\.com\/channel\/[A-Za-z0-9_-]+/i.test(rawText);
 
     // ── 1) .addch <channel link> [optional custom name] ──
@@ -484,7 +501,21 @@ export default {
       return ctx.reply(`🗑️ Deleted channel: *${removed.name}*`);
     }
 
-    // ── 4) .ctt <tiktok link> ──
+    // ── 4) .testch <number> (Diagnostic test send to verify channel posting) ──
+    if (cmd === 'testch') {
+      const channels = getChannels(ctx.inst);
+      const idx = Math.max(0, (parseInt(ctx.args[0], 10) || 1) - 1);
+      const target = channels[idx];
+      if (!target) return ctx.reply('❌ No channel found at that number.');
+      try {
+        await liveSock.sendMessage(target.jid, { text: '✅ Test post from HESHAN OFC Bot' });
+        return ctx.reply(`✅ Test text sent to *${target.name}* (\`${target.jid}\`). Check your channel!`);
+      } catch (e) {
+        return ctx.reply(`❌ Test failed: ${e?.message || e}`);
+      }
+    }
+
+    // ── 5) .ctt <tiktok link> ──
     const channels = getChannels(ctx.inst);
     if (!channels.length) {
       return liveSock.sendMessage(
