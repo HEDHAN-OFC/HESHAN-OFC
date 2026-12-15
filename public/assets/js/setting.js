@@ -1,7 +1,8 @@
 const $=id=>document.getElementById(id),urlSid=new URLSearchParams(location.search).get('session')||'';
-const SKIP_KEYS=new Set(['antiCall','antiCallVoiceUrl','timeMsgEnabled','timeMessages']);
+const SKIP_KEYS=new Set(['antiCall','antiCallVoiceUrl','timeMsgEnabled','timeMessages','cttChannels']);
 let token=sessionStorage.getItem('bot_tok')||'',activeSchemas=[];
 let timeMessages=[],editingTmIdx=-1,showAllTm=false,expandedTexts=new Set();
+let cttChannels=[];
 
 if(urlSid)$('phoneWrap').classList.add('hide');
 
@@ -26,6 +27,62 @@ function normPhone(v){
   let n=String(v||'').replace(/\D/g,'');
   if(n.startsWith('0')&&n.length===10)n='94'+n.slice(1);
   return n.length>=9&&n.length<=15?n:'';
+}
+
+function normalizeChannelJid(raw){
+  const s=String(raw||'').trim();
+  if(!s)return '';
+  if(s.endsWith('@newsletter'))return s;
+  const digits=s.replace(/\D/g,'');
+  return digits?`${digits}@newsletter`:'';
+}
+
+function renderCttChannels(){
+  const wrap=$('cttList');
+  if(!wrap)return;
+  if(!cttChannels.length){
+    wrap.innerHTML='<div style="font-size:12px;color:var(--mut);text-align:center;padding:8px 0">No WhatsApp channels added yet.</div>';
+    return;
+  }
+  wrap.innerHTML=cttChannels.map((ch,idx)=>`<div class="tm-item">
+    <div class="tm-top">
+      <span class="tm-meta">${idx+1}. ${escHtml(ch.name)}</span>
+      <button type="button" class="chip-btn del" onclick="deleteCttChannel(${idx})">Delete</button>
+    </div>
+    <div class="tm-body" style="font-family:'JetBrains Mono',monospace;font-size:11.5px;opacity:.8;word-break:break-all">${escHtml(ch.jid)}</div>
+  </div>`).join('');
+}
+
+async function addCttChannel(){
+  const nameEl=$('cttName'),jidEl=$('cttJid');
+  if(!nameEl||!jidEl)return;
+  const name=(nameEl.value||'').trim();
+  const jid=normalizeChannelJid(jidEl.value);
+
+  if(!jid||!jid.endsWith('@newsletter')){
+    return say('Please enter a valid Channel JID (e.g. 120363xxxxxxx@newsletter).',true);
+  }
+  if(cttChannels.some(c=>c.jid===jid)){
+    return say('This WhatsApp channel is already added.',true);
+  }
+
+  cttChannels.push({
+    id:'ch_'+Date.now()+'_'+Math.random().toString(36).slice(2,6),
+    name:name||'Channel '+(cttChannels.length+1),
+    jid
+  });
+
+  nameEl.value='';
+  jidEl.value='';
+  renderCttChannels();
+  await save(true,'Channel added & saved!');
+}
+
+async function deleteCttChannel(idx){
+  if(idx<0||idx>=cttChannels.length)return;
+  cttChannels.splice(idx,1);
+  renderCttChannels();
+  await save(true,'Channel removed!');
 }
 
 function renderTimeMessages(){
@@ -158,12 +215,14 @@ async function load(){
     $('timeMsgEnabled').checked=j.settings.timeMsgEnabled!==false;
     timeMessages=Array.isArray(j.settings.timeMessages)?j.settings.timeMessages:[];
     renderTimeMessages();
+    cttChannels=Array.isArray(j.settings.cttChannels)?j.settings.cttChannels:[];
+    renderCttChannels();
     $('botNum').textContent=j.botNumber||'Linked';$('uptime').textContent=fmtUp(j.uptime||0);
     renderDynamic(j.schemas||[],j.settings||{});
   }catch{logout()}
 }
 
-async function save(isQuick=false){
+async function save(isQuick=false,customMsg=''){
   try{
     const payload={
       botName:$('botName').value,
@@ -172,7 +231,8 @@ async function save(isQuick=false){
       autoRead:$('autoRead').checked,
       antiCall:$('antiCall').checked,
       timeMsgEnabled:$('timeMsgEnabled').checked,
-      timeMessages
+      timeMessages,
+      cttChannels
     };
     for(const s of activeSchemas){
       for(const f of s.fields||[]){
@@ -183,7 +243,7 @@ async function save(isQuick=false){
       }
     }
     await api('/api/settings',payload);
-    say(isQuick?'Schedule saved!':'Saved to database! Settings will persist across restarts.');
+    say(customMsg||(isQuick?'Schedule saved!':'Saved to database! Settings will persist across restarts.'));
   }catch(e){say(e.message,true)}
 }
 
