@@ -99,10 +99,13 @@
     <!-- Channel TikTok Forwarder (.ctt) -->
     <div class="sec">Channel TikTok Forwarder (.ctt)</div>
     <div class="tm-box">
-      <div class="grid-2">
+      <button type="button" class="btn alt sm" id="loadChBtn" onclick="fetchBotChannels()">📡 Load My WhatsApp Channels</button>
+      <div id="fetchedChWrap" class="tm-list hide" style="margin-bottom:10px"></div>
+
+      <div class="grid-2" style="margin-top:8px">
         <div>
           <label style="margin-top:0">Channel Name</label>
-          <input type="text" id="cttName" maxlength="50" placeholder="e.g. HESHAN OFC">
+          <input type="text" id="cttName" maxlength="50" placeholder="e.g. රැප්">
         </div>
         <div>
           <label style="margin-top:0">Channel JID</label>
