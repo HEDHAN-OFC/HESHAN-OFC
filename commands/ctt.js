@@ -6,6 +6,11 @@ const SESSION_TTL_MS = 10 * 60 * 1000;
 const MAX_SESSIONS = 100;
 
 const pendingByCard = new Map();
+const NUM_EMOJIS = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟'];
+
+function numBadge(i) {
+  return NUM_EMOJIS[i] || `${i + 1}.`;
+}
 
 function getLiveSock(inst, fallbackSock) {
   return inst?.sock || fallbackSock;
@@ -48,27 +53,44 @@ function getChannels(inst) {
     .filter((c) => c.jid.endsWith('@newsletter'));
 }
 
-async function fetchTikTokData(url) {
-  const endpoint = `https://api.chamindu.site/api/v1/tiktok/download?url=${encodeURIComponent(url)}&api_key=${API_KEY}`;
-  const { data } = await axios.get(endpoint, {
-    timeout: 30000,
-    headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' }
-  });
+async function resolveTikTokUrl(url) {
+  const clean = String(url || '').trim();
+  if (!/(?:vt|vm)\.tiktok\.com/i.test(clean)) return clean;
+  try {
+    const res = await axios.get(clean, {
+      maxRedirects: 5,
+      timeout: 10000,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36'
+      }
+    });
+    const finalUrl = res?.request?.res?.responseUrl;
+    if (finalUrl && /tiktok\.com\/@/i.test(finalUrl)) {
+      return finalUrl.split('?')[0];
+    }
+  } catch {}
+  return clean;
+}
 
+function parseTikTokPayload(data) {
   const res = data?.data || data?.result || data;
+  if (!res || typeof res !== 'object') return null;
+
   const videoUrl =
     res?.hdplay ||
     res?.play ||
     res?.no_watermark ||
     res?.nowm ||
+    res?.wmplay ||
     res?.video?.no_watermark ||
     res?.video?.hd ||
-    res?.video ||
+    res?.video?.play ||
+    (typeof res?.video === 'string' ? res.video : null) ||
     res?.download_url ||
     res?.url;
 
   if (!videoUrl || typeof videoUrl !== 'string' || !/^https?:\/\//i.test(videoUrl)) {
-    throw new Error(data?.message || data?.error || 'Could not fetch TikTok video');
+    return null;
   }
 
   const rawCaption =
@@ -81,13 +103,14 @@ async function fetchTikTokData(url) {
   const cover =
     res?.cover ||
     res?.origin_cover ||
+    res?.ai_dynamic_cover ||
     res?.thumbnail ||
     null;
 
   const author =
     res?.author?.nickname ||
     res?.author?.unique_id ||
-    res?.author ||
+    (typeof res?.author === 'string' ? res.author : null) ||
     'TikTok';
 
   return {
@@ -98,6 +121,42 @@ async function fetchTikTokData(url) {
   };
 }
 
+async function fetchTikTokData(rawUrl) {
+  const resolvedUrl = await resolveTikTokUrl(rawUrl);
+  const enc = encodeURIComponent(resolvedUrl);
+
+  // Exact primary API endpoint provided by user + fallback
+  const endpoints = [
+    `https://api.chamindu.site/api/v1/tiktok?url=${enc}&api_key=${API_KEY}`,
+    `https://www.tikwm.com/api/?url=${enc}&hd=1`
+  ];
+
+  let lastErr = 'Could not fetch TikTok video';
+
+  for (const ep of endpoints) {
+    try {
+      const { data } = await axios.get(ep, {
+        timeout: 25000,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36',
+          Accept: 'application/json'
+        }
+      });
+
+      const parsed = parseTikTokPayload(data);
+      if (parsed) return parsed;
+
+      if (data?.msg || data?.message || data?.error) {
+        lastErr = data.msg || data.message || data.error;
+      }
+    } catch (e) {
+      lastErr = e.response?.data?.message || e.response?.data?.error || e.message;
+    }
+  }
+
+  throw new Error(lastErr);
+}
+
 async function downloadVideoBuffer(videoUrl) {
   const res = await axios.get(videoUrl, {
     responseType: 'arraybuffer',
@@ -105,6 +164,7 @@ async function downloadVideoBuffer(videoUrl) {
     maxRedirects: 5,
     headers: {
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36',
+      Referer: 'https://www.tiktok.com/',
       Accept: '*/*'
     }
   });
@@ -117,7 +177,7 @@ async function downloadVideoBuffer(videoUrl) {
 
 async function forwardTikTokToChannel(sock, ttData, channel) {
   const videoBuf = await downloadVideoBuffer(ttData.videoUrl);
-  // Send ONLY the original TikTok caption (or empty if no caption)
+  // Forward ONLY the original TikTok caption (no bot watermark/footer)
   const payload = ttData.caption
     ? { video: videoBuf, caption: ttData.caption, mimetype: 'video/mp4' }
     : { video: videoBuf, mimetype: 'video/mp4' };
@@ -125,11 +185,45 @@ async function forwardTikTokToChannel(sock, ttData, channel) {
   await sock.sendMessage(channel.jid, payload);
 }
 
+// Helper: Extract Channel JID from a quoted forwarded channel message or text
+function extractQuotedChannelInfo(msg) {
+  const unwrapped = unwrapAll(msg.message);
+  const ctxInfo =
+    unwrapped?.extendedTextMessage?.contextInfo ||
+    unwrapped?.imageMessage?.contextInfo ||
+    unwrapped?.videoMessage?.contextInfo ||
+    unwrapped?.audioMessage?.contextInfo ||
+    unwrapped?.documentMessage?.contextInfo;
+
+  const fwInfo = ctxInfo?.forwardedNewsletterMessageInfo;
+  if (fwInfo?.newsletterJid) {
+    return {
+      jid: normalizeChannelJid(fwInfo.newsletterJid),
+      name: String(fwInfo.newsletterName || '').trim()
+    };
+  }
+
+  const quoted = unwrapAll(ctxInfo?.quotedMessage);
+  const qText =
+    quoted?.conversation ||
+    quoted?.extendedTextMessage?.text ||
+    quoted?.imageMessage?.caption ||
+    quoted?.videoMessage?.caption ||
+    '';
+
+  const jidMatch = qText.match(/(\d{10,25}@newsletter)/i);
+  if (jidMatch) {
+    return { jid: normalizeChannelJid(jidMatch[1]), name: '' };
+  }
+
+  return null;
+}
+
 export default {
   name: 'ctt',
-  alias: ['channeltt', 'ttchannel', 'ttch'],
+  alias: ['channeltt', 'ttchannel', 'addch', 'addchannel', 'listch', 'delch'],
   owner: true,
-  desc: 'Download TikTok video and forward with clean caption to a saved WhatsApp Channel',
+  desc: 'Forward TikTok videos with clean captions to saved WhatsApp Channels',
 
   onRawMessage: async (sock, msg, inst) => {
     try {
@@ -197,22 +291,120 @@ export default {
 
   run: async (sock, msg, ctx) => {
     const liveSock = getLiveSock(ctx.inst, sock);
-    const channels = getChannels(ctx.inst);
+    const cmd = String(ctx.cmd || 'ctt').toLowerCase();
 
-    if (!channels.length) {
+    // ── 1) .addch / .addchannel (Add Channel from WhatsApp) ──
+    if (cmd === 'addch' || cmd === 'addchannel') {
+      const current = getChannels(ctx.inst);
+      const quotedInfo = extractQuotedChannelInfo(msg);
+      const rawInput = ctx.text.trim();
+
+      let jid = '';
+      let name = '';
+
+      if (quotedInfo?.jid) {
+        jid = quotedInfo.jid;
+        name = rawInput || quotedInfo.name || `Channel ${current.length + 1}`;
+      } else if (rawInput) {
+        // Supports: ".addch 120363xxx@newsletter | රැප්" OR ".addch 120363xxx@newsletter රැප්"
+        const parts = rawInput.includes('|')
+          ? rawInput.split('|').map((s) => s.trim())
+          : rawInput.split(/\s+/);
+        jid = normalizeChannelJid(parts[0]);
+        name = (parts.slice(1).join(' ') || `Channel ${current.length + 1}`).trim();
+      }
+
+      if (!jid || !jid.endsWith('@newsletter')) {
+        return liveSock.sendMessage(
+          ctx.from,
+          {
+            text:
+              `📢 *HOW TO ADD A CHANNEL*\n\n` +
+              `1️⃣ *Easy Way:* Forward any post from your WhatsApp Channel to this chat, reply to it and type:\n` +
+              `\`${ctx.prefix}addch රැප්\`\n\n` +
+              `2️⃣ *Manual Way:*\n` +
+              `\`${ctx.prefix}addch 120363xxxxxxx@newsletter | රැප්\`\n\n` +
+              `${FOOTER}`
+          },
+          { quoted: msg }
+        );
+      }
+
+      if (current.some((c) => c.jid === jid)) {
+        return ctx.reply(`⚠️ This channel (\`${jid}\`) is already saved!`);
+      }
+
+      // Try fetching live newsletter metadata for exact channel name if user didn't give one
+      if (!rawInput && typeof liveSock.newsletterMetadata === 'function') {
+        try {
+          const meta = await liveSock.newsletterMetadata('jid', jid);
+          if (meta?.name) name = meta.name;
+        } catch {}
+      }
+
+      const updated = [
+        ...current,
+        { id: `ch_${Date.now()}`, name: name.slice(0, 50), jid }
+      ];
+      ctx.inst.settings.cttChannels = updated;
+      await ctx.save();
+
       return liveSock.sendMessage(
         ctx.from,
         {
           text:
-            `📢 *No Channels Configured!*\n\n` +
-            `Please add your WhatsApp Channel JID (\`120363...@newsletter\`) from the Web Settings Panel first.\n\n` +
+            `✅ *Channel Added Successfully!*\n\n` +
+            `${numBadge(updated.length - 1)} - *${name}*\n` +
+            `🆔 \`${jid}\`\n\n` +
             `${FOOTER}`
         },
         { quoted: msg }
       );
     }
 
-    // Extract URL & optional direct channel number (e.g. ".ctt 1 https://vt.tiktok.com/...")
+    // ── 2) .listch (View Saved Channels) ──
+    if (cmd === 'listch') {
+      const channels = getChannels(ctx.inst);
+      if (!channels.length) {
+        return ctx.reply(`📢 No channels saved yet. Use \`${ctx.prefix}addch\` or the Web Panel.`);
+      }
+      const lines = channels.map((c, i) => `${numBadge(i)} - *${c.name}*\n    └ \`${c.jid}\``).join('\n');
+      return liveSock.sendMessage(
+        ctx.from,
+        { text: `📢 *SAVED CHANNELS (${channels.length})*\n\n${lines}\n\n${FOOTER}` },
+        { quoted: msg }
+      );
+    }
+
+    // ── 3) .delch <number> (Delete Saved Channel) ──
+    if (cmd === 'delch') {
+      const channels = getChannels(ctx.inst);
+      const idx = parseInt(ctx.args[0], 10) - 1;
+      if (isNaN(idx) || idx < 0 || idx >= channels.length) {
+        return ctx.reply(`❌ Invalid number. Use \`${ctx.prefix}listch\` to check channel numbers.`);
+      }
+      const removed = channels[idx];
+      channels.splice(idx, 1);
+      ctx.inst.settings.cttChannels = channels;
+      await ctx.save();
+      return ctx.reply(`🗑️ Deleted channel: *${removed.name}*`);
+    }
+
+    // ── 4) .ctt <tiktok link> (Forward TikTok to Selected Channel) ──
+    const channels = getChannels(ctx.inst);
+    if (!channels.length) {
+      return liveSock.sendMessage(
+        ctx.from,
+        {
+          text:
+            `📢 *No Channels Configured!*\n\n` +
+            `Add a channel first using \`${ctx.prefix}addch\` or from the Web Settings Panel.\n\n` +
+            `${FOOTER}`
+        },
+        { quoted: msg }
+      );
+    }
+
     const rawArgs = ctx.args || [];
     let directIndex = null;
     let urlArg = '';
@@ -225,7 +417,6 @@ export default {
       }
     }
 
-    // Also allow replying to a message containing a TikTok link
     if (!urlArg) {
       const unwrapped = unwrapAll(msg.message);
       const quoted = unwrapAll(
@@ -249,7 +440,8 @@ export default {
           text:
             `🎵 *CHANNEL TIKTOK FORWARDER*\n\n` +
             `• *Select Channel:* \`${ctx.prefix}ctt <tiktok link>\`\n` +
-            `• *Direct Forward:* \`${ctx.prefix}ctt 1 <tiktok link>\`\n\n` +
+            `• *Direct Forward:* \`${ctx.prefix}ctt 1 <tiktok link>\`\n` +
+            `• *Add Channel:* \`${ctx.prefix}addch\`\n\n` +
             `${FOOTER}`
         },
         { quoted: msg }
@@ -261,7 +453,6 @@ export default {
     try {
       const ttData = await fetchTikTokData(urlArg);
 
-      // Direct forward if user passed channel number (e.g. ".ctt 1 <link>")
       if (directIndex !== null) {
         const chosen = channels[directIndex];
         if (!chosen) {
@@ -283,17 +474,13 @@ export default {
         );
       }
 
-      // Build 1, 2, 3... channel selection menu
-      const listLines = channels.map((ch, i) => `*${i + 1}.* 📢 ${ch.name}`).join('\n');
+      // Format exactly as requested: 1️⃣ - රැප් / 2️⃣ - tiktok
+      const listLines = channels.map((ch, i) => `${numBadge(i)} - ${ch.name}`).join('\n');
       const cardText =
-        `╭━━━〔 📢 *FORWARD TO CHANNEL* 〕━━━╮\n` +
-        `┃\n` +
-        `┃ 👤 *Creator:* ${ttData.author}\n` +
-        `┃ 📝 *Caption:* ${ttData.caption ? ttData.caption.slice(0, 120) : '_(No caption)_'}\n` +
-        `┃\n` +
-        `╰━━━━━━━━━━━━━━━━━━━━━━╯\n\n` +
-        `🔢 *Reply with a number to forward:*\n\n` +
+        `📢 *SELECT CHANNEL TO FORWARD*\n\n` +
+        `📝 *Caption:* ${ttData.caption ? ttData.caption.slice(0, 120) : '_(No caption)_'}\n\n` +
         `${listLines}\n\n` +
+        `_Reply with the number (1, 2, 3...) to send._\n\n` +
         `${FOOTER}`;
 
       let sentCard = null;
