@@ -222,7 +222,7 @@ async function downloadVideoBuffer(videoUrl) {
   return buf;
 }
 
-// Baileys v7 Newsletter Media Upload & Delivery
+// Baileys v7 Unencrypted Newsletter Video Upload & Relay
 async function forwardTikTokToChannel(sock, ttData, channel) {
   const jid = normalizeChannelJid(channel.jid);
   if (!jid) throw new Error('Invalid Channel JID');
@@ -230,52 +230,48 @@ async function forwardTikTokToChannel(sock, ttData, channel) {
   const videoBuf = await downloadVideoBuffer(ttData.videoUrl);
   const cleanCaption = String(ttData.caption || '').trim();
 
-  // Method 1: Native newsletterSendMessage if exposed by Baileys fork
-  if (typeof sock.newsletterSendMessage === 'function') {
-    const payload = cleanCaption
-      ? { video: videoBuf, caption: cleanCaption, mimetype: 'video/mp4' }
-      : { video: videoBuf, mimetype: 'video/mp4' };
-    return await sock.newsletterSendMessage(jid, payload);
-  }
-
-  // Method 2: Newsletter-compatible media preparation (upload with newsletter flag / relayMessage)
-  try {
-    const media = await prepareWAMessageMedia(
-      {
-        video: videoBuf,
-        caption: cleanCaption || undefined,
-        mimetype: 'video/mp4'
-      },
-      {
-        upload: sock.waUploadToServer,
-        options: { newsletter: true }
-      }
-    );
-
-    const waMsg = generateWAMessageFromContent(
-      jid,
-      proto.Message.fromObject({
-        videoMessage: media.videoMessage
-      }),
-      { userJid: sock.user?.id }
-    );
-
-    await sock.relayMessage(jid, waMsg.message, {
-      messageId: waMsg.key.id,
-      additionalAttributes: {
-        mediatype: 'video'
-      }
+  // Wrap waUploadToServer so Baileys uploads plaintext (unencrypted) media required by @newsletter
+  const newsletterUpload = (filePath, uploadOpts = {}) =>
+    sock.waUploadToServer(filePath, {
+      ...uploadOpts,
+      newsletter: true
     });
 
-    return waMsg;
-  } catch (relayErr) {
-    console.warn('[ctt] relayMessage fallback:', relayErr?.message);
-    // Method 3: Standard sendMessage with mediatype attribute
-    const payload = cleanCaption
-      ? { video: videoBuf, caption: cleanCaption, mimetype: 'video/mp4' }
-      : { video: videoBuf, mimetype: 'video/mp4' };
-    return await sock.sendMessage(jid, payload);
+  const media = await prepareWAMessageMedia(
+    {
+      video: videoBuf,
+      caption: cleanCaption || undefined,
+      mimetype: 'video/mp4'
+    },
+    {
+      upload: newsletterUpload,
+      newsletter: true
+    }
+  );
+
+  // Strip encryption-only fields so WhatsApp Channel clients render the video
+  if (media?.videoMessage) {
+    delete media.videoMessage.mediaKey;
+    delete media.videoMessage.fileEncSha256;
+    delete media.videoMessage.mediaKeyTimestamp;
   }
+
+  const waMsg = generateWAMessageFromContent(
+    jid,
+    proto.Message.fromObject({
+      videoMessage: media.videoMessage
+    }),
+    { userJid: sock.user?.id }
+  );
+
+  await sock.relayMessage(jid, waMsg.message, {
+    messageId: waMsg.key.id,
+    additionalAttributes: {
+      mediatype: 'video'
+    }
+  });
+
+  return waMsg;
 }
 
 export default {
@@ -501,7 +497,7 @@ export default {
       return ctx.reply(`🗑️ Deleted channel: *${removed.name}*`);
     }
 
-    // ── 4) .testch <number> (Diagnostic test send to verify channel posting) ──
+    // ── 4) .testch <number> ──
     if (cmd === 'testch') {
       const channels = getChannels(ctx.inst);
       const idx = Math.max(0, (parseInt(ctx.args[0], 10) || 1) - 1);
