@@ -7,7 +7,7 @@ import pino from 'pino';
 import mongoose from 'mongoose';
 import QRCode from 'qrcode';
 import qrcode from 'qrcode-terminal';
-import { fileURLToPath, pathToFileURL } from 'url';
+import { fileURLToPath } from 'url';
 import makeWASocket, {
   DisconnectReason,
   fetchLatestBaileysVersion,
@@ -101,7 +101,7 @@ function createInstance(sid, opts = {}) {
 
   const inst = {
     sessionId: cleanId,
-    settings: { ...config.DEFAULTS, ...getPluginDefaults() },
+    settings: { cttChannels: [], ...config.DEFAULTS, ...getPluginDefaults() },
     webPassword: '',
     sock: null,
     authClearFn: null,
@@ -132,9 +132,10 @@ function createInstance(sid, opts = {}) {
 
 async function initInstance(sid, opts = {}) {
   const cleanId = String(sid || '').trim();
-  await ensureSessionRecord(cleanId, config.DEFAULTS);
+  await ensureSessionRecord(cleanId, { cttChannels: [], ...config.DEFAULTS });
   const inst = createInstance(cleanId, opts);
-  inst.settings = await loadSettings(config.DEFAULTS, cleanId, getPluginDefaults());
+  inst.settings = await loadSettings({ cttChannels: [], ...config.DEFAULTS }, cleanId, getPluginDefaults());
+  if (!Array.isArray(inst.settings.cttChannels)) inst.settings.cttChannels = [];
   inst.webPassword = await getPassword(cleanId);
   if (!inst.sock && !inst.restarting) {
     await startBotFor(inst, 0);
@@ -163,7 +164,7 @@ async function handleForInst(inst, m) {
       return;
     }
 
-    // 2) Raw Message Hook (Anti-Delete, Anti-View-Once, etc.)
+    // 2) Raw Message Hook (Anti-Delete, Anti-View-Once, Reply Selectors, etc.)
     for (const cmd of hooks.onRawMessage) fire(() => cmd.onRawMessage(inst.sock, m, inst));
 
     const msg = unwrapMessage(m.message);
@@ -518,7 +519,7 @@ async function resetSessionForInst(inst) {
 function startWeb() {
   const app = express();
   app.disable('x-powered-by');
-  app.set('trust proxy', 1); // behind Render/Heroku/nginx: req.ip = real visitor (rate-limits were shared before)
+  app.set('trust proxy', 1);
   if (compression) app.use(compression());
   app.use((req, res, next) => {
     res.set({
@@ -544,7 +545,6 @@ function startWeb() {
   const pairTries = new Map();
   const createTries = new Map();
 
-  // purge expired tokens / rate-limit buckets (these maps used to grow forever)
   setInterval(() => {
     const now = Date.now();
     for (const [k, v] of tokens) if (v.exp < now) tokens.delete(k);
@@ -606,7 +606,6 @@ function startWeb() {
       if (inst.connState === 'connected') activeBots++;
     }
     if (Date.now() - statsCache.at > 10_000) {
-      // one DB query per 10s total, not per visitor
       const all = await listSessions(defaultSessionId).catch(() => []);
       statsCache = { at: Date.now(), linked: all.filter((s) => s.linkedNumber).length };
     }
@@ -777,6 +776,27 @@ function startWeb() {
         .filter((x) => x.number && /^\d{2}:\d{2}$/.test(x.time) && x.message);
     }
 
+    // Channel TikTok Forwarder (.ctt) channels
+    if (Array.isArray(b.cttChannels)) {
+      next.cttChannels = b.cttChannels
+        .slice(0, 30)
+        .map((ch, idx) => {
+          const rawJid = String(ch?.jid || '').trim();
+          const digits = rawJid.replace(/\D/g, '');
+          const jid = rawJid.endsWith('@newsletter')
+            ? rawJid
+            : digits
+              ? `${digits}@newsletter`
+              : '';
+          return {
+            id: String(ch?.id || `ch_${Date.now()}_${idx}`),
+            name: String(ch?.name || `Channel ${idx + 1}`).trim().slice(0, 50),
+            jid
+          };
+        })
+        .filter((x) => x.jid.endsWith('@newsletter'));
+    }
+
     for (const s of getPluginSchemas()) {
       for (const f of s.fields) {
         if (!(f.key in b)) continue;
@@ -871,7 +891,6 @@ function startSweeper() {
   setInterval(() => {
     const now = Date.now();
     for (const inst of [...instances.values()]) {
-      // visitors who clicked "Pair" but never linked: free the socket + DB rows
       if (
         !inst.keep &&
         !inst.everConnected &&
